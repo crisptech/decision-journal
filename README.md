@@ -166,3 +166,5 @@ See [CHANGELOG.md](CHANGELOG.md).
 ## License
 
 MIT License. Copyright (c) 2026 Crisp Tech. See [LICENSE](LICENSE).
+
+Built entirely by Claude Haiku 5.5 in a single session.

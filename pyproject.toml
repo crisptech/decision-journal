@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "decision-journal"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Log decisions with a confidence, grade them later, and see how well your confidence matches outcomes."
 readme = "README.md"
 requires-python = ">=3.11"
