@@ -9,7 +9,7 @@
 - Export live decisions as CSV with `journal export`, to the screen or to a file with `--out` (`--force` overwrites).
 - `journal due --quiet` prints nothing and exits 1 when something is due, 0 otherwise. A Windows Task Scheduler example is in the README.
 - Upgrade note: the first time the new version opens a journal written by 0.1.0, it upgrades the file. Version 0.1.0 cannot open the upgraded file, so copy `journal.db` first if you might go back.
-- Continuous integration: the tests run on Windows, macOS and Linux with Python 3.11 and 3.13 on every push.
+- Continuous integration: the tests run on Windows, macOS and Linux with Python 3.11 and 3.13 on every pull request and on every push to `main`.
 - `journal list` on an empty journal says how to record a decision. With `--open` or `--graded`, it says which filter matched nothing.
 - `journal list --limit N` shows only the N most recent decisions, in the table or in JSON. A note says how many were left out.
 - Titles longer than 40 characters are cut short with `...` in the `list` and `due` tables, so rows fit in 80 columns. `show` and `--json` keep the full title.

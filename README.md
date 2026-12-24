@@ -221,7 +221,7 @@ Worked example. Five decisions fall in the 70-79 band with stated confidences 70
 
 - Run tests with `python -m pytest -q`. `tests/conftest.py` points `DECISION_JOURNAL_DIR` at a temporary folder for every test and fails any test that reaches the default journal folder.
 - Code map: `journal/db.py` (SQLite storage, schema version 2 and the upgrade from version 1), `journal/stats.py` (calibration; pure functions), `journal/dates.py` (review dates), `journal/cli.py` (commands, output and exit codes), `journal/__main__.py` (`python -m journal`).
-- Continuous integration: `.github/workflows/test.yml` runs the tests on Windows, macOS and Linux with Python 3.11 and 3.13, on every push and pull request.
+- Continuous integration: `.github/workflows/test.yml` runs the tests on Windows, macOS and Linux with Python 3.11 and 3.13, on every pull request and on every push to `main`.
 
 ## Changes
 
