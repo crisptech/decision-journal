@@ -138,6 +138,10 @@ def build_parser() -> argparse.ArgumentParser:
     delete.add_argument("id", type=int, help="decision id from list")
     delete.set_defaults(handler=cmd_delete)
 
+    restore = commands.add_parser("restore", help="bring a deleted decision back, with its grades")
+    restore.add_argument("id", type=int, help="id of a deleted decision")
+    restore.set_defaults(handler=cmd_restore)
+
     export = commands.add_parser("export", help="write live decisions to CSV")
     export.add_argument(
         "--out", metavar="PATH", help="file to write; prints to the screen if omitted"
@@ -310,6 +314,14 @@ def cmd_delete(conn: sqlite3.Connection, args: argparse.Namespace, today: date) 
     decision = db.delete_decision(conn, args.id)
     print(f"Deleted decision {decision.id}: {decision.title}")
     print("It is hidden from list, due, export and stats. The row stays in the journal file.")
+    print(f"Restore it with: journal restore {decision.id}")
+    return 0
+
+
+def cmd_restore(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
+    decision = db.restore_decision(conn, args.id)
+    print(f"Restored decision {decision.id}: {decision.title}")
+    print("It is back in list, due, export and stats, with its grades unchanged.")
     return 0
 
 

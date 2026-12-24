@@ -422,3 +422,37 @@ def test_deleted_decisions_cannot_be_graded_or_edited(conn):
     with pytest.raises(JournalError, match="no decision with id 1"):
         db.edit_decision(conn, 1, title="x")
     assert conn.execute("SELECT COUNT(*) FROM grade_history").fetchone()[0] == 0
+
+
+def test_restore_brings_the_decision_back_with_its_grades(conn):
+    _add(conn, title="back")
+    db.grade_decision(conn, 1, "right", now=NOW)
+    db.delete_decision(conn, 1, now=NOW)
+    restored = db.restore_decision(conn, 1)
+    assert restored.title == "back"
+    assert [d.title for d in db.list_decisions(conn)] == ["back"]
+    assert db.get_decision(conn, 1).outcome == "right"
+    assert conn.execute("SELECT deleted_at FROM decisions WHERE id = 1").fetchone()[0] is None
+    assert conn.execute("SELECT COUNT(*) FROM grade_history").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0] == 1
+
+
+def test_a_restored_decision_can_be_deleted_and_restored_again(conn):
+    _add(conn)
+    db.delete_decision(conn, 1, now=NOW)
+    db.restore_decision(conn, 1)
+    db.delete_decision(conn, 1, now=NOW)
+    assert db.list_decisions(conn) == []
+    db.restore_decision(conn, 1)
+    assert [d.id for d in db.list_decisions(conn)] == [1]
+
+
+def test_restoring_a_live_decision_is_refused(conn):
+    _add(conn)
+    with pytest.raises(JournalError, match="decision 1 is not deleted"):
+        db.restore_decision(conn, 1)
+
+
+def test_restoring_an_unknown_id_is_refused(conn):
+    with pytest.raises(JournalError, match="no deleted decision with id 8"):
+        db.restore_decision(conn, 8)

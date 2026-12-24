@@ -313,6 +313,27 @@ def delete_decision(
     return existing
 
 
+def restore_decision(conn: sqlite3.Connection, decision_id: int) -> Decision:
+    """Bring a deleted decision back. Its grades and grade history are left as they were."""
+    row = conn.execute("SELECT deleted_at FROM decisions WHERE id = ?", (decision_id,)).fetchone()
+    if row is None:
+        raise JournalError(
+            f"no deleted decision with id {decision_id}. Only deleted decisions can be restored."
+        )
+    if row["deleted_at"] is None:
+        raise JournalError(
+            f"decision {decision_id} is not deleted, so there is nothing to restore."
+        )
+    with conn:
+        conn.execute(
+            "UPDATE decisions SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL",
+            (decision_id,),
+        )
+    restored = get_decision(conn, decision_id)
+    assert restored is not None
+    return restored
+
+
 def missing_decision(decision_id: int) -> JournalError:
     """The error for an id that is missing or deleted, with the way to find ids."""
     return JournalError(f"no decision with id {decision_id}. Run journal list to see ids.")

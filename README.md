@@ -106,9 +106,15 @@ Prints one decision in full, including its reasoning, its grade note and every g
 
 ### `delete ID`
 
-Hides a decision from `list`, `due`, `export` and `stats`. The row stays in the journal file, but this version has no command to bring a deleted decision back.
+Hides a decision from `list`, `due`, `export` and `stats`. The row stays in the journal file. Bring it back with `journal restore`.
 
 Deleting a graded decision also removes it from the calibration. Delete only entries that were made by mistake, such as a duplicate. Do not delete a decision because it went badly: that makes the numbers look better than they are.
+
+### `restore ID`
+
+Brings a deleted decision back. Its grades and grade history come back with it, and it returns to `list`, `due`, `export` and `stats`. A restored graded decision counts in the calibration numbers again.
+
+`journal delete` prints the command to restore the decision it has just hidden. Deleted decisions are not listed, so the id from that output is the one to use.
 
 ### `export [--out FILE] [--force]`
 
@@ -211,7 +217,7 @@ Worked example. Five decisions fall in the 70-79 band with stated confidences 70
 - **Calibration is not skill.** Saying 60 percent on coin flips is well calibrated and still useless. The report checks whether your numbers match outcomes. It does not check whether you chose well, or whether you chose things worth deciding.
 - **Your own grading.** You decide whether an outcome was right, partly or wrong, often with the result already known. Grades can drift toward what you hoped for.
 - **Regrading.** A changed grade changes the numbers. A regrade that makes a bad result look better moves the calibration too. `show` keeps every grade, so the change is visible.
-- **Deleting.** A deleted decision leaves the calibration. Deleting the ones that went badly makes the numbers look better than they are.
+- **Deleting.** A deleted decision leaves the calibration until it is restored. Deleting the ones that went badly makes the numbers look better than they are.
 - **Selection.** You choose what to record. Leaving out the decisions that went badly makes the numbers look better, and so does logging only the decisions you were sure about.
 - **Early grades.** Grading before the outcome has fully played out treats partial results as final.
 - **Brier numbers do not compare across people.** The score depends on which decisions were logged and how hard they were.
