@@ -1,0 +1,241 @@
+import sqlite3
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from journal import db
+from journal.errors import JournalError
+
+TODAY = date(2026, 12, 24)
+NOW = datetime(2026, 12, 24, 9, 30, tzinfo=timezone.utc)
+
+
+def _add(conn, title="Hire Sam", confidence=70, review_on=TODAY + timedelta(days=90), **kwargs):
+    return db.add_decision(
+        conn,
+        title=title,
+        prediction=kwargs.pop("prediction", "offer accepted"),
+        confidence=confidence,
+        review_on=review_on,
+        now=kwargs.pop("now", NOW),
+        **kwargs,
+    )
+
+
+def test_connect_creates_folder_and_schema(tmp_path):
+    target = tmp_path / "nested" / "folder" / "journal.db"
+    conn = db.connect(target)
+    try:
+        assert target.exists()
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(decisions)")]
+        assert columns == [
+            "id",
+            "title",
+            "reasoning",
+            "prediction",
+            "confidence",
+            "created_at",
+            "review_on",
+            "outcome",
+            "outcome_note",
+            "graded_at",
+        ]
+    finally:
+        conn.close()
+
+
+def test_journal_dir_follows_the_environment_variable(monkeypatch, tmp_path):
+    monkeypatch.setenv(db.ENV_VAR, str(tmp_path / "elsewhere"))
+    assert db.journal_dir() == tmp_path / "elsewhere"
+    assert db.db_path() == tmp_path / "elsewhere" / "journal.db"
+
+
+def test_data_root_uses_localappdata_on_windows(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    assert db._data_root() == tmp_path / "Local"
+
+
+def test_data_root_falls_back_to_dot_local_share_without_localappdata(monkeypatch, tmp_path):
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.setattr(db.Path, "home", classmethod(lambda cls: tmp_path))
+    assert db._data_root() == tmp_path / ".local" / "share"
+
+
+def test_default_folder_is_refused_in_tests(monkeypatch):
+    # conftest turns any use of the real default folder into a test failure.
+    monkeypatch.delenv(db.ENV_VAR)
+    with pytest.raises(pytest.fail.Exception, match="real default journal folder"):
+        db.journal_dir()
+
+
+def test_add_returns_ids_and_stores_fields(conn):
+    first = _add(conn, title="Hire Sam", prediction="offer accepted", confidence=70)
+    second = _add(conn, title="Switch vendor", confidence=99, review_on=date(2027, 3, 1))
+    assert (first, second) == (1, 2)
+
+    stored = db.get_decision(conn, 1)
+    assert stored.title == "Hire Sam"
+    assert stored.prediction == "offer accepted"
+    assert stored.confidence == 70
+    assert stored.review_on == "2027-03-24"
+    assert stored.reasoning is None
+    assert stored.outcome is None
+    assert stored.is_graded is False
+
+
+def test_created_at_is_utc_iso_text(conn):
+    _add(conn)
+    created = db.get_decision(conn, 1).created_at
+    assert created == "2026-12-24T09:30:00+00:00"
+    assert datetime.fromisoformat(created).utcoffset() == timedelta(0)
+
+
+def test_reasoning_is_stored_when_given(conn):
+    _add(conn, reasoning="  team is short-handed  ")
+    assert db.get_decision(conn, 1).reasoning == "team is short-handed"
+
+
+def test_title_whitespace_is_normalised(conn):
+    _add(conn, title="  Hire\n  Sam  ")
+    assert db.get_decision(conn, 1).title == "Hire Sam"
+
+
+def test_unicode_titles_round_trip(conn):
+    _add(conn, title="Café move: decided")
+    assert db.get_decision(conn, 1).title == "Café move: decided"
+
+
+@pytest.mark.parametrize("confidence", [49, 0, 100, -70])
+def test_confidence_outside_50_to_99_is_refused(conn, confidence):
+    with pytest.raises(JournalError, match="outside 50 to 99"):
+        _add(conn, confidence=confidence)
+    assert db.list_decisions(conn) == []
+
+
+@pytest.mark.parametrize("confidence", [50, 99])
+def test_confidence_bounds_are_accepted(conn, confidence):
+    _add(conn, confidence=confidence)
+    assert db.get_decision(conn, 1).confidence == confidence
+
+
+def test_confidence_must_be_an_integer(conn):
+    with pytest.raises(JournalError, match="whole number"):
+        _add(conn, confidence=70.5)
+
+
+def test_database_also_refuses_bad_confidence(conn):
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO decisions (title, prediction, confidence, created_at, review_on) "
+            "VALUES ('t', 'p', 49, 'x', '2027-01-01')"
+        )
+
+
+@pytest.mark.parametrize("title", ["", "   "])
+def test_empty_title_is_refused(conn, title):
+    with pytest.raises(JournalError, match="title cannot be empty"):
+        _add(conn, title=title)
+
+
+def test_empty_expectation_is_refused(conn):
+    with pytest.raises(JournalError, match="--expect cannot be empty"):
+        _add(conn, prediction="  ")
+
+
+def test_grade_records_outcome_note_and_time(conn):
+    _add(conn)
+    graded = db.grade_decision(conn, 1, "partly", note="  mostly on time ", now=NOW + timedelta(days=90))
+    assert graded.outcome == "partly"
+    assert graded.outcome_note == "mostly on time"
+    assert graded.graded_at == "2027-03-24T09:30:00+00:00"
+    assert graded.is_graded is True
+
+
+def test_grade_without_note_leaves_note_empty(conn):
+    _add(conn)
+    graded = db.grade_decision(conn, 1, "right", note="   ", now=NOW)
+    assert graded.outcome_note is None
+
+
+def test_grades_are_final(conn):
+    _add(conn)
+    db.grade_decision(conn, 1, "right", now=NOW)
+    with pytest.raises(JournalError, match="already graded as right"):
+        db.grade_decision(conn, 1, "wrong", now=NOW)
+    assert db.get_decision(conn, 1).outcome == "right"
+
+
+def test_grading_unknown_id_is_refused(conn):
+    with pytest.raises(JournalError, match="no decision with id 42"):
+        db.grade_decision(conn, 42, "right", now=NOW)
+
+
+def test_grading_with_unknown_outcome_is_refused(conn):
+    _add(conn)
+    with pytest.raises(JournalError, match="right, partly or wrong"):
+        db.grade_decision(conn, 1, "maybe", now=NOW)
+
+
+def test_list_filters_by_status(conn):
+    _add(conn, title="one")
+    _add(conn, title="two")
+    _add(conn, title="three")
+    db.grade_decision(conn, 2, "wrong", now=NOW)
+
+    assert [d.title for d in db.list_decisions(conn)] == ["one", "two", "three"]
+    assert [d.title for d in db.list_decisions(conn, "open")] == ["one", "three"]
+    assert [d.title for d in db.list_decisions(conn, "graded")] == ["two"]
+    with pytest.raises(ValueError):
+        db.list_decisions(conn, "deleted")
+
+
+def test_due_returns_open_decisions_whose_review_day_has_arrived(conn):
+    _add(conn, title="due today", review_on=TODAY)
+    _add(conn, title="due last week", review_on=TODAY - timedelta(days=7))
+    _add(conn, title="tomorrow", review_on=TODAY + timedelta(days=1))
+    _add(conn, title="already graded", review_on=TODAY)
+    db.grade_decision(conn, 4, "right", now=NOW)
+
+    due = db.due_decisions(conn, TODAY)
+    assert [d.title for d in due] == ["due last week", "due today"]
+
+
+def test_get_missing_decision_returns_none(conn):
+    assert db.get_decision(conn, 7) is None
+
+
+def test_newer_schema_is_refused(tmp_path):
+    path = tmp_path / "journal.db"
+    raw = sqlite3.connect(path)
+    raw.execute("PRAGMA user_version = 2")
+    raw.commit()
+    raw.close()
+    with pytest.raises(JournalError, match="newer version"):
+        db.connect(path)
+
+
+def test_non_database_file_is_reported_as_sqlite_error(tmp_path):
+    path = tmp_path / "journal.db"
+    path.write_bytes(b"this is not a sqlite file at all, just text" * 10)
+    with pytest.raises(sqlite3.DatabaseError):
+        db.connect(path)
+
+
+def test_reopening_keeps_data(tmp_path):
+    path = tmp_path / "journal.db"
+    first = db.connect(path)
+    _add(first)
+    first.close()
+    second = db.connect(path)
+    try:
+        assert db.get_decision(second, 1).title == "Hire Sam"
+        assert second.execute("PRAGMA user_version").fetchone()[0] == 1
+    finally:
+        second.close()
+
+
+def test_path_type_is_accepted(tmp_path):
+    conn = db.connect(Path(tmp_path) / "journal.db")
+    conn.close()

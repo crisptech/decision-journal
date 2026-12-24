@@ -1,0 +1,32 @@
+# Journal data (the SQLite file and any copies)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+dist/
+*.egg-info/
+.venv/
+
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+credentials.*
+
+# Local scratch folders
+.scratch/
+.cache/
+
+# Editor and OS junk
+.idea/
+.vscode/
+.DS_Store
+*.log
