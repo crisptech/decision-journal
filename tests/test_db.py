@@ -28,7 +28,7 @@ def test_connect_creates_folder_and_schema(tmp_path):
     conn = db.connect(target)
     try:
         assert target.exists()
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
         columns = [row[1] for row in conn.execute("PRAGMA table_info(decisions)")]
         assert columns == [
             "id",
@@ -41,6 +41,7 @@ def test_connect_creates_folder_and_schema(tmp_path):
             "outcome",
             "outcome_note",
             "graded_at",
+            "deleted_at",
         ]
     finally:
         conn.close()
@@ -159,12 +160,18 @@ def test_grade_without_note_leaves_note_empty(conn):
     assert graded.outcome_note is None
 
 
-def test_grades_are_final(conn):
+def test_regrade_replaces_the_latest_grade_and_keeps_every_grade(conn):
     _add(conn)
-    db.grade_decision(conn, 1, "right", now=NOW)
-    with pytest.raises(JournalError, match="already graded as right"):
-        db.grade_decision(conn, 1, "wrong", now=NOW)
-    assert db.get_decision(conn, 1).outcome == "right"
+    db.grade_decision(conn, 1, "right", note="first read", now=NOW)
+    regraded = db.grade_decision(conn, 1, "wrong", note="on reflection", now=NOW + timedelta(days=1))
+    assert regraded.outcome == "wrong"
+    assert regraded.outcome_note == "on reflection"
+    assert regraded.graded_at == "2026-12-25T09:30:00+00:00"
+    history = db.grade_history(conn, 1)
+    assert [(event.outcome, event.outcome_note) for event in history] == [
+        ("right", "first read"),
+        ("wrong", "on reflection"),
+    ]
 
 
 def test_grading_unknown_id_is_refused(conn):
@@ -209,7 +216,7 @@ def test_get_missing_decision_returns_none(conn):
 def test_newer_schema_is_refused(tmp_path):
     path = tmp_path / "journal.db"
     raw = sqlite3.connect(path)
-    raw.execute("PRAGMA user_version = 2")
+    raw.execute("PRAGMA user_version = 3")
     raw.commit()
     raw.close()
     with pytest.raises(JournalError, match="newer version"):
@@ -231,7 +238,7 @@ def test_reopening_keeps_data(tmp_path):
     second = db.connect(path)
     try:
         assert db.get_decision(second, 1).title == "Hire Sam"
-        assert second.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert second.execute("PRAGMA user_version").fetchone()[0] == 2
     finally:
         second.close()
 
@@ -239,3 +246,179 @@ def test_reopening_keeps_data(tmp_path):
 def test_path_type_is_accepted(tmp_path):
     conn = db.connect(Path(tmp_path) / "journal.db")
     conn.close()
+
+
+# The schema exactly as version 0.1.0 wrote it, so the upgrade test uses a real old file.
+V1_SCHEMA = """
+CREATE TABLE decisions (
+    id           INTEGER PRIMARY KEY,
+    title        TEXT NOT NULL,
+    reasoning    TEXT,
+    prediction   TEXT NOT NULL,
+    confidence   INTEGER NOT NULL CHECK (confidence BETWEEN 50 AND 99),
+    created_at   TEXT NOT NULL,
+    review_on    TEXT NOT NULL,
+    outcome      TEXT CHECK (outcome IN ('right', 'partly', 'wrong')),
+    outcome_note TEXT,
+    graded_at    TEXT,
+    CHECK ((outcome IS NULL) = (graded_at IS NULL))
+)
+"""
+
+
+def _write_v1_journal(path):
+    raw = sqlite3.connect(path)
+    raw.execute(V1_SCHEMA)
+    raw.executemany(
+        "INSERT INTO decisions (title, reasoning, prediction, confidence, created_at, review_on, "
+        "outcome, outcome_note, graded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            ("graded one", "because", "it works", 80, "2026-01-01T00:00:00+00:00", "2026-02-01",
+             "right", "on time", "2026-02-01T10:00:00+00:00"),
+            ("still open", None, "maybe", 60, "2026-01-02T00:00:00+00:00", "2026-02-02",
+             None, None, None),
+            ("graded two", None, "nope", 70, "2026-01-03T00:00:00+00:00", "2026-02-03",
+             "wrong", None, "2026-02-03T10:00:00+00:00"),
+        ],
+    )
+    raw.execute("PRAGMA user_version = 1")
+    raw.commit()
+    raw.close()
+
+
+def test_v1_journal_is_upgraded_in_place_and_keeps_its_grades(tmp_path):
+    path = tmp_path / "journal.db"
+    _write_v1_journal(path)
+    conn = db.connect(path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert [(d.title, d.outcome, d.outcome_note) for d in db.list_decisions(conn)] == [
+            ("graded one", "right", "on time"),
+            ("still open", None, None),
+            ("graded two", "wrong", None),
+        ]
+        history = conn.execute(
+            "SELECT decision_id, outcome, outcome_note, graded_at FROM grade_history ORDER BY id"
+        ).fetchall()
+        assert [tuple(row) for row in history] == [
+            (1, "right", "on time", "2026-02-01T10:00:00+00:00"),
+            (3, "wrong", None, "2026-02-03T10:00:00+00:00"),
+        ]
+    finally:
+        conn.close()
+
+
+def test_reopening_an_upgraded_journal_does_not_copy_history_twice(tmp_path):
+    path = tmp_path / "journal.db"
+    _write_v1_journal(path)
+    db.connect(path).close()
+    conn = db.connect(path)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM grade_history").fetchone()[0] == 2
+    finally:
+        conn.close()
+
+
+def test_failed_upgrade_leaves_the_file_at_version_1(tmp_path):
+    path = tmp_path / "journal.db"
+    _write_v1_journal(path)
+    raw = sqlite3.connect(path)
+    raw.execute("ALTER TABLE decisions ADD COLUMN deleted_at TEXT")
+    raw.commit()
+    raw.close()
+    with pytest.raises(sqlite3.OperationalError):
+        db.connect(path)
+    raw = sqlite3.connect(path)
+    try:
+        assert raw.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert raw.execute("SELECT name FROM sqlite_master WHERE name = 'grade_history'").fetchone() is None
+    finally:
+        raw.close()
+
+
+def test_edit_changes_the_words_and_review_date(conn):
+    _add(conn, title="Hire Sam", prediction="offer accepted", confidence=72)
+    edited = db.edit_decision(
+        conn,
+        1,
+        title="  Hire  Sam  Lee ",
+        prediction="offer accepted by Friday",
+        reasoning="  good fit  ",
+        review_on=date(2027, 1, 15),
+    )
+    assert edited.title == "Hire Sam Lee"
+    assert edited.prediction == "offer accepted by Friday"
+    assert edited.reasoning == "good fit"
+    assert edited.review_on == "2027-01-15"
+    assert edited.confidence == 72
+    assert edited.created_at == "2026-12-24T09:30:00+00:00"
+
+
+def test_edit_never_changes_confidence_or_the_grade(conn):
+    _add(conn, confidence=72)
+    db.grade_decision(conn, 1, "partly", note="close", now=NOW)
+    edited = db.edit_decision(conn, 1, title="Renamed")
+    assert edited.confidence == 72
+    assert (edited.outcome, edited.outcome_note, edited.graded_at) == (
+        "partly",
+        "close",
+        "2026-12-24T09:30:00+00:00",
+    )
+
+
+def test_edit_with_empty_reasoning_clears_it(conn):
+    _add(conn, reasoning="old reason")
+    assert db.edit_decision(conn, 1, reasoning="   ").reasoning is None
+
+
+def test_edit_refuses_an_empty_title_and_nothing_to_change(conn):
+    _add(conn)
+    with pytest.raises(JournalError, match="title cannot be empty"):
+        db.edit_decision(conn, 1, title="  ")
+    with pytest.raises(JournalError, match="nothing to change"):
+        db.edit_decision(conn, 1)
+
+
+def test_edit_unknown_id_is_refused(conn):
+    with pytest.raises(JournalError, match="no decision with id 9"):
+        db.edit_decision(conn, 9, title="x")
+
+
+def test_delete_hides_the_decision_but_keeps_the_row(conn):
+    _add(conn, title="keep")
+    _add(conn, title="gone", review_on=TODAY - timedelta(days=1))
+    deleted = db.delete_decision(conn, 2, now=NOW)
+    assert deleted.title == "gone"
+    assert [d.title for d in db.list_decisions(conn)] == ["keep"]
+    assert db.get_decision(conn, 2) is None
+    assert db.due_decisions(conn, TODAY) == []
+    assert conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0] == 2
+    assert conn.execute("SELECT deleted_at FROM decisions WHERE id = 2").fetchone()[0] == (
+        "2026-12-24T09:30:00+00:00"
+    )
+
+
+def test_deleted_graded_decision_leaves_the_graded_list(conn):
+    _add(conn)
+    db.grade_decision(conn, 1, "right", now=NOW)
+    db.delete_decision(conn, 1, now=NOW)
+    assert db.list_decisions(conn, "graded") == []
+
+
+def test_deleting_twice_or_an_unknown_id_is_refused(conn):
+    _add(conn)
+    db.delete_decision(conn, 1, now=NOW)
+    with pytest.raises(JournalError, match="no decision with id 1"):
+        db.delete_decision(conn, 1, now=NOW)
+    with pytest.raises(JournalError, match="no decision with id 8"):
+        db.delete_decision(conn, 8, now=NOW)
+
+
+def test_deleted_decisions_cannot_be_graded_or_edited(conn):
+    _add(conn)
+    db.delete_decision(conn, 1, now=NOW)
+    with pytest.raises(JournalError, match="no decision with id 1"):
+        db.grade_decision(conn, 1, "right", now=NOW)
+    with pytest.raises(JournalError, match="no decision with id 1"):
+        db.edit_decision(conn, 1, title="x")
+    assert conn.execute("SELECT COUNT(*) FROM grade_history").fetchone()[0] == 0

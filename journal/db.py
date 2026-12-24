@@ -1,4 +1,4 @@
-"""SQLite storage: one file, schema version 1, a single ``decisions`` table."""
+"""SQLite storage. Schema version 2: ``decisions`` plus an append-only ``grade_history``."""
 
 from __future__ import annotations
 
@@ -12,13 +12,13 @@ from .errors import JournalError
 
 ENV_VAR = "DECISION_JOURNAL_DIR"
 DB_FILENAME = "journal.db"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MIN_CONFIDENCE = 50
 MAX_CONFIDENCE = 99
 OUTCOMES = ("right", "partly", "wrong")
 STATUSES = ("all", "open", "graded")
 
-_SCHEMA = """
+_DECISIONS_DDL = """
 CREATE TABLE IF NOT EXISTS decisions (
     id           INTEGER PRIMARY KEY,
     title        TEXT NOT NULL,
@@ -30,9 +30,26 @@ CREATE TABLE IF NOT EXISTS decisions (
     outcome      TEXT CHECK (outcome IN ('right', 'partly', 'wrong')),
     outcome_note TEXT,
     graded_at    TEXT,
+    deleted_at   TEXT,
     CHECK ((outcome IS NULL) = (graded_at IS NULL))
 )
 """
+
+_HISTORY_DDL = """
+CREATE TABLE IF NOT EXISTS grade_history (
+    id           INTEGER PRIMARY KEY,
+    decision_id  INTEGER NOT NULL REFERENCES decisions(id),
+    outcome      TEXT NOT NULL CHECK (outcome IN ('right', 'partly', 'wrong')),
+    outcome_note TEXT,
+    graded_at    TEXT NOT NULL
+)
+"""
+
+# Columns read into Decision. deleted_at is deliberately not part of Decision.
+_COLUMNS = (
+    "id, title, reasoning, prediction, confidence, created_at, review_on, "
+    "outcome, outcome_note, graded_at"
+)
 
 
 @dataclass(frozen=True)
@@ -51,6 +68,13 @@ class Decision:
     @property
     def is_graded(self) -> bool:
         return self.outcome is not None
+
+
+@dataclass(frozen=True)
+class GradeEvent:
+    outcome: str
+    outcome_note: str | None
+    graded_at: str
 
 
 def default_journal_dir() -> Path:
@@ -77,7 +101,7 @@ def db_path() -> Path:
 
 
 def connect(path: Path | None = None) -> sqlite3.Connection:
-    """Open the journal, creating the folder and schema on first use."""
+    """Open the journal, creating the folder and schema on first use, upgrading older files."""
     target = Path(path) if path is not None else db_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(target)
@@ -97,10 +121,31 @@ def _ensure_schema(conn: sqlite3.Connection, target: Path) -> None:
             f"{target} was written by a newer version of decision journal "
             f"(schema {version}); update the tool to read it"
         )
-    if version == 0:
-        with conn:
-            conn.execute(_SCHEMA)
-            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    if version == SCHEMA_VERSION:
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if version == 0:
+            conn.execute(_DECISIONS_DDL)
+            conn.execute(_HISTORY_DDL)
+        elif version == 1:
+            _migrate_v1_to_v2(conn)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+
+
+def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
+    """Add deleted_at and the history table, and keep each existing grade as history."""
+    conn.execute("ALTER TABLE decisions ADD COLUMN deleted_at TEXT")
+    conn.execute(_HISTORY_DDL)
+    conn.execute(
+        "INSERT INTO grade_history (decision_id, outcome, outcome_note, graded_at) "
+        "SELECT id, outcome, outcome_note, graded_at FROM decisions "
+        "WHERE outcome IS NOT NULL ORDER BY id"
+    )
 
 
 def check_confidence(value: int) -> int:
@@ -144,27 +189,32 @@ def add_decision(
 
 
 def get_decision(conn: sqlite3.Connection, decision_id: int) -> Decision | None:
-    row = conn.execute("SELECT * FROM decisions WHERE id = ?", (decision_id,)).fetchone()
+    """A live decision by id, or None if it is missing or deleted."""
+    row = conn.execute(
+        f"SELECT {_COLUMNS} FROM decisions WHERE id = ? AND deleted_at IS NULL",
+        (decision_id,),
+    ).fetchone()
     return _to_decision(row) if row is not None else None
 
 
 def list_decisions(conn: sqlite3.Connection, status: str = "all") -> list[Decision]:
-    """All decisions, oldest first. ``status`` is "all", "open" or "graded"."""
+    """Live decisions, oldest first. ``status`` is "all", "open" or "graded"."""
     where = {
-        "all": "",
-        "open": "WHERE outcome IS NULL",
-        "graded": "WHERE outcome IS NOT NULL",
+        "all": "WHERE deleted_at IS NULL",
+        "open": "WHERE deleted_at IS NULL AND outcome IS NULL",
+        "graded": "WHERE deleted_at IS NULL AND outcome IS NOT NULL",
     }
     if status not in where:
         raise ValueError(f"unknown status {status!r}")
-    rows = conn.execute(f"SELECT * FROM decisions {where[status]} ORDER BY id").fetchall()
+    rows = conn.execute(f"SELECT {_COLUMNS} FROM decisions {where[status]} ORDER BY id").fetchall()
     return [_to_decision(row) for row in rows]
 
 
 def due_decisions(conn: sqlite3.Connection, today: date) -> list[Decision]:
-    """Ungraded decisions whose review date is today or earlier, soonest first."""
+    """Ungraded live decisions whose review date is today or earlier, soonest first."""
     rows = conn.execute(
-        "SELECT * FROM decisions WHERE outcome IS NULL AND review_on <= ? "
+        f"SELECT {_COLUMNS} FROM decisions "
+        "WHERE deleted_at IS NULL AND outcome IS NULL AND review_on <= ? "
         "ORDER BY review_on, id",
         (today.isoformat(),),
     ).fetchall()
@@ -178,26 +228,94 @@ def grade_decision(
     note: str | None = None,
     now: datetime | None = None,
 ) -> Decision:
-    """Record how a decision turned out. Grades are final in v1."""
+    """Record a grade, or change an earlier one. The latest grade counts; every grade is kept."""
     if outcome not in OUTCOMES:
         raise JournalError(f"outcome must be right, partly or wrong, got {outcome!r}")
+    graded_at = _utc_iso(now)
+    note_text = _optional_text(note)
     with conn:
         cursor = conn.execute(
             "UPDATE decisions SET outcome = ?, outcome_note = ?, graded_at = ? "
-            "WHERE id = ? AND outcome IS NULL",
-            (outcome, _optional_text(note), _utc_iso(now), decision_id),
+            "WHERE id = ? AND deleted_at IS NULL",
+            (outcome, note_text, graded_at, decision_id),
         )
         if cursor.rowcount == 0:
-            existing = get_decision(conn, decision_id)
-            if existing is None:
-                raise JournalError(f"no decision with id {decision_id}")
-            raise JournalError(
-                f"decision {decision_id} is already graded as {existing.outcome}; "
-                "grades are final in this version"
-            )
+            raise missing_decision(decision_id)
+        conn.execute(
+            "INSERT INTO grade_history (decision_id, outcome, outcome_note, graded_at) "
+            "VALUES (?, ?, ?, ?)",
+            (decision_id, outcome, note_text, graded_at),
+        )
     graded = get_decision(conn, decision_id)
     assert graded is not None
     return graded
+
+
+def grade_history(conn: sqlite3.Connection, decision_id: int) -> list[GradeEvent]:
+    """Every grade recorded for a decision, oldest first."""
+    rows = conn.execute(
+        "SELECT outcome, outcome_note, graded_at FROM grade_history "
+        "WHERE decision_id = ? ORDER BY id",
+        (decision_id,),
+    ).fetchall()
+    return [GradeEvent(row["outcome"], row["outcome_note"], row["graded_at"]) for row in rows]
+
+
+def edit_decision(
+    conn: sqlite3.Connection,
+    decision_id: int,
+    *,
+    title: str | None = None,
+    prediction: str | None = None,
+    reasoning: str | None = None,
+    review_on: date | None = None,
+) -> Decision:
+    """Change the words or the review date. Confidence and grades are never touched here."""
+    changes: dict[str, str | None] = {}
+    if title is not None:
+        changes["title"] = _single_line(title, "title")
+    if prediction is not None:
+        changes["prediction"] = _single_line(prediction, "--expect")
+    if reasoning is not None:
+        changes["reasoning"] = _optional_text(reasoning)
+    if review_on is not None:
+        changes["review_on"] = review_on.isoformat()
+    if not changes:
+        raise JournalError("nothing to change: give --title, --expect, --reasoning or a review date")
+    # Column names come from the fixed keys above, never from user input.
+    assignments = ", ".join(f"{column} = ?" for column in changes)
+    with conn:
+        cursor = conn.execute(
+            f"UPDATE decisions SET {assignments} WHERE id = ? AND deleted_at IS NULL",
+            (*changes.values(), decision_id),
+        )
+        if cursor.rowcount == 0:
+            raise missing_decision(decision_id)
+    edited = get_decision(conn, decision_id)
+    assert edited is not None
+    return edited
+
+
+def delete_decision(
+    conn: sqlite3.Connection,
+    decision_id: int,
+    now: datetime | None = None,
+) -> Decision:
+    """Soft delete: hide the decision from lists, due, export and stats. The row stays."""
+    existing = get_decision(conn, decision_id)
+    if existing is None:
+        raise missing_decision(decision_id)
+    with conn:
+        conn.execute(
+            "UPDATE decisions SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
+            (_utc_iso(now), decision_id),
+        )
+    return existing
+
+
+def missing_decision(decision_id: int) -> JournalError:
+    """The error for an id that is missing or deleted, with the way to find ids."""
+    return JournalError(f"no decision with id {decision_id}. Run journal list to see ids.")
 
 
 def _to_decision(row: sqlite3.Row) -> Decision:

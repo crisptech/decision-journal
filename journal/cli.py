@@ -1,18 +1,21 @@
 """Command line interface: argument parsing, output formatting and exit codes.
 
-Exit status: 0 on success, 1 for a refusal or a missing record, 2 for bad arguments.
+Exit status: 0 on success, 1 for a refusal, a missing record or (for ``due --quiet``) something
+due, 2 for bad arguments.
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import dataclasses
 import json
 import sqlite3
 import sys
 from collections.abc import Callable, Sequence
 from datetime import date
-from typing import Any
+from pathlib import Path
+from typing import Any, NoReturn, TextIO
 
 from . import db, stats
 from .dates import DEFAULT_REVIEW_IN, resolve_review_date
@@ -35,15 +38,37 @@ def _confidence_arg(text: str) -> int:
     return value
 
 
+TITLE_COLUMN_WIDTH = 40
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+class _Parser(argparse.ArgumentParser):
+    """Usage errors give the reason and where to look, not the whole usage block."""
+
+    def error(self, message: str) -> NoReturn:
+        self.exit(2, f"{self.prog}: error: {message}\nSee {self.prog} --help.\n")
+
+
+def _limit_arg(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"takes a whole number of 1 or more, got {text!r}")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="journal",
         description=(
             "Record decisions with a confidence, grade them later, and see how well "
             "your confidence matches what happened."
         ),
+        epilog="Run journal COMMAND --help for one command's options.",
     )
-    commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
 
     add = commands.add_parser("add", help="record a decision")
     add.add_argument("title", help="what you decided")
@@ -65,10 +90,29 @@ def build_parser() -> argparse.ArgumentParser:
     when.add_argument("--review-on", metavar="YYYY-MM-DD", help="review on this date")
     add.set_defaults(handler=cmd_add)
 
+    edit = commands.add_parser(
+        "edit", help="change a decision's title, expectation, reasoning or review date"
+    )
+    edit.add_argument("id", type=int, help="decision id from list")
+    edit.add_argument("--title", metavar="TEXT", help="new title")
+    edit.add_argument("--expect", metavar="TEXT", help="new expectation")
+    edit.add_argument("--reasoning", metavar="TEXT", help="new reasoning; empty text clears it")
+    edit_when = edit.add_mutually_exclusive_group()
+    edit_when.add_argument("--review-in", metavar="DAYS", help="review this many days from today")
+    edit_when.add_argument("--review-on", metavar="YYYY-MM-DD", help="new review date")
+    edit.set_defaults(handler=cmd_edit)
+
     due = commands.add_parser("due", help="show ungraded decisions whose review date has arrived")
+    due.add_argument(
+        "--quiet",
+        action="store_true",
+        help="print nothing; exit 1 if anything is due, 0 otherwise (for a scheduler)",
+    )
     due.set_defaults(handler=cmd_due)
 
-    grade = commands.add_parser("grade", help="record how a decision turned out")
+    grade = commands.add_parser(
+        "grade", help="record how a decision turned out, or change an earlier grade"
+    )
     grade.add_argument("id", type=int, help="decision id from list")
     grade.add_argument("outcome", choices=db.OUTCOMES, help="right, partly or wrong")
     grade.add_argument("--note", metavar="TEXT", help="what happened (optional)")
@@ -79,11 +123,27 @@ def build_parser() -> argparse.ArgumentParser:
     state.add_argument("--open", action="store_true", help="only decisions not yet graded")
     state.add_argument("--graded", action="store_true", help="only graded decisions")
     listing.add_argument("--json", action="store_true", help="print JSON instead of a table")
+    listing.add_argument(
+        "--limit", type=_limit_arg, metavar="N", help="show only the N most recent decisions"
+    )
     listing.set_defaults(handler=cmd_list)
 
-    show = commands.add_parser("show", help="show one decision in full")
+    show = commands.add_parser("show", help="show one decision in full, with its grade history")
     show.add_argument("id", type=int, help="decision id from list")
     show.set_defaults(handler=cmd_show)
+
+    delete = commands.add_parser(
+        "delete", help="hide a decision from list, due, export and stats; the row stays in the file"
+    )
+    delete.add_argument("id", type=int, help="decision id from list")
+    delete.set_defaults(handler=cmd_delete)
+
+    export = commands.add_parser("export", help="write live decisions to CSV")
+    export.add_argument(
+        "--out", metavar="PATH", help="file to write; prints to the screen if omitted"
+    )
+    export.add_argument("--force", action="store_true", help="overwrite the file if it exists")
+    export.set_defaults(handler=cmd_export)
 
     stat = commands.add_parser("stats", help="calibration: stated confidence against outcomes")
     stat.add_argument("--json", action="store_true", help="print JSON instead of text")
@@ -99,6 +159,9 @@ def main(argv: Sequence[str] | None = None, *, today: date | None = None) -> int
         args = parser.parse_args(argv)
     except SystemExit as exit_request:
         return int(exit_request.code or 0)
+    if args.command is None:
+        parser.print_help(sys.stderr)
+        return 2
 
     day = today if today is not None else date.today()
     try:
@@ -109,7 +172,7 @@ def main(argv: Sequence[str] | None = None, *, today: date | None = None) -> int
     try:
         handler: Handler = args.handler
         return handler(conn, args, day)
-    except (JournalError, sqlite3.Error) as exc:
+    except (JournalError, sqlite3.Error, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     finally:
@@ -139,11 +202,33 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> 
     assert decision is not None
     print(f"Recorded decision {decision.id}: {decision.title}")
     print(f"Confidence {decision.confidence}%. Review on {decision.review_on}.")
+    if decision.id == 1:
+        print(f"Journal file: {db.db_path()}")
+    print(f"Grade it on {decision.review_on} with: journal grade {decision.id} right|partly|wrong")
+    return 0
+
+
+def cmd_edit(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
+    review = None
+    if args.review_in is not None or args.review_on is not None:
+        review = resolve_review_date(args.review_in, args.review_on, today)
+    decision = db.edit_decision(
+        conn,
+        args.id,
+        title=args.title,
+        prediction=args.expect,
+        reasoning=args.reasoning,
+        review_on=review,
+    )
+    print(f"Updated decision {decision.id}: {decision.title}")
+    print(f"Expected: {decision.prediction}. Review on {decision.review_on}.")
     return 0
 
 
 def cmd_due(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
     rows = db.due_decisions(conn, today)
+    if args.quiet:
+        return 1 if rows else 0
     if not rows:
         print("Nothing is due for review.")
         return 0
@@ -152,28 +237,51 @@ def cmd_due(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> 
 
 
 def cmd_grade(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
+    before = db.get_decision(conn, args.id)
     decision = db.grade_decision(conn, args.id, args.outcome, note=args.note)
-    print(f"Graded decision {decision.id} as {decision.outcome}: {decision.title}")
+    if before is not None and before.outcome is not None:
+        print(
+            f"Changed decision {decision.id} from {before.outcome} to {decision.outcome}: "
+            f"{decision.title}"
+        )
+        print("The latest grade counts in stats. show lists every grade.")
+    else:
+        print(f"Graded decision {decision.id} as {decision.outcome}: {decision.title}")
     return 0
 
 
 def cmd_list(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
     status = "open" if args.open else "graded" if args.graded else "all"
     rows = db.list_decisions(conn, status)
+    shown = rows if args.limit is None else rows[-args.limit :]
+    if args.limit is not None and len(rows) > args.limit:
+        print(
+            f"Showing the {args.limit} most recent of {len(rows)} decisions. "
+            "Leave out --limit to see all.",
+            file=sys.stderr,
+        )
     if args.json:
-        print(json.dumps([dataclasses.asdict(row) for row in rows], indent=2))
+        print(json.dumps([dataclasses.asdict(row) for row in shown], indent=2))
         return 0
     if not rows:
-        print("No decisions match.")
+        print(_empty_list_message(status))
         return 0
-    print(_decision_table(rows))
+    print(_decision_table(shown))
     return 0
+
+
+def _empty_list_message(status: str) -> str:
+    if status == "open":
+        return "No open decisions."
+    if status == "graded":
+        return "No graded decisions."
+    return "No decisions yet. Record one with: journal add TITLE --expect TEXT --confidence N"
 
 
 def cmd_show(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
     decision = db.get_decision(conn, args.id)
     if decision is None:
-        raise JournalError(f"no decision with id {args.id}")
+        raise db.missing_decision(args.id)
     fields = [
         ("Title", decision.title),
         ("Expected", decision.prediction),
@@ -189,6 +297,34 @@ def cmd_show(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
     print(f"Decision {decision.id}")
     for label, value in fields:
         print(f"  {label.ljust(width)}  {value}")
+    history = db.grade_history(conn, decision.id)
+    if history:
+        print("  Grade history:")
+        for event in history:
+            note = f"  {event.outcome_note}" if event.outcome_note else ""
+            print(f"    {event.graded_at}  {event.outcome}{note}")
+    return 0
+
+
+def cmd_delete(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
+    decision = db.delete_decision(conn, args.id)
+    print(f"Deleted decision {decision.id}: {decision.title}")
+    print("It is hidden from list, due, export and stats. The row stays in the journal file.")
+    return 0
+
+
+def cmd_export(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
+    rows = db.list_decisions(conn, "all")
+    if args.out is None:
+        _write_csv(sys.stdout, rows)
+        return 0
+    path = Path(args.out)
+    if path.exists() and not args.force:
+        raise JournalError(f"{path} already exists; use --force to overwrite it")
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        _write_csv(handle, rows)
+    noun = "decision" if len(rows) == 1 else "decisions"
+    print(f"Exported {len(rows)} {noun} to {path}")
     return 0
 
 
@@ -227,6 +363,24 @@ def cmd_stats(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -
     return 0
 
 
+def _write_csv(stream: TextIO, rows: list[db.Decision]) -> None:
+    fieldnames = [field.name for field in dataclasses.fields(db.Decision)]
+    writer = csv.writer(stream, lineterminator="\n")
+    writer.writerow(fieldnames)
+    for row in rows:
+        values = dataclasses.asdict(row)
+        writer.writerow(
+            ["" if values[name] is None else _csv_safe(values[name]) for name in fieldnames]
+        )
+
+
+def _csv_safe(value: object) -> object:
+    """A leading apostrophe stops a spreadsheet reading the cell as a formula."""
+    if isinstance(value, str) and value.startswith(_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
 def _stats_json(calibration: stats.Calibration, insights: list[str]) -> dict[str, Any]:
     return {
         "graded": calibration.graded,
@@ -247,10 +401,20 @@ def _stats_json(calibration: stats.Calibration, insights: list[str]) -> dict[str
     }
 
 
+def _shorten(text: str, width: int) -> str:
+    return text if len(text) <= width else text[: width - 3] + "..."
+
+
 def _decision_table(rows: list[db.Decision]) -> str:
     headers = ["ID", "CONFIDENCE", "REVIEW ON", "OUTCOME", "TITLE"]
     body = [
-        [str(row.id), f"{row.confidence}%", row.review_on, row.outcome or "-", row.title]
+        [
+            str(row.id),
+            f"{row.confidence}%",
+            row.review_on,
+            row.outcome or "-",
+            _shorten(row.title, TITLE_COLUMN_WIDTH),
+        ]
         for row in rows
     ]
     return _format_table(headers, body)
