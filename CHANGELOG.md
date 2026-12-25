@@ -1,5 +1,7 @@
 ## Unreleased
 
+## 0.3.0 (2026-12-25)
+
 - Restore a deleted decision with `journal restore ID`. Its grades and grade history come back with it. `journal delete` prints the command to use.
 
 ## 0.2.0 (2026-12-24)
