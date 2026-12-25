@@ -1,3 +1,24 @@
+## Unreleased
+
+## 0.2.0 (2026-12-24)
+
+- Install straight from GitHub with `python -m pip install git+https://github.com/crisptech/decision-journal`.
+- Edit a decision's title, expectation, reasoning or review date with `journal edit`. The confidence and the grade cannot be changed by edit, so the forecast stays as first written.
+- Grade a decision again with `journal grade` to correct it. Every grade is kept and listed by `journal show`. Stats count the latest grade, so a regrade changes the calibration numbers.
+- Delete a decision with `journal delete`. It is hidden from `list`, `due`, `export` and `stats`, and the row stays in the file. Deleting a graded decision removes it from the calibration. There is no restore yet.
+- Export live decisions as CSV with `journal export`, to the screen or to a file with `--out` (`--force` overwrites).
+- `journal due --quiet` prints nothing and exits 1 when something is due, 0 otherwise. A Windows Task Scheduler example is in the README.
+- Upgrade note: the first time the new version opens a journal written by 0.1.0, it upgrades the file. Version 0.1.0 cannot open the upgraded file, so copy `journal.db` first if you might go back.
+- Continuous integration: the tests run on Windows, macOS and Linux with Python 3.11 and 3.13 on every pull request and on every push to `main`.
+- `journal list` on an empty journal says how to record a decision. With `--open` or `--graded`, it says which filter matched nothing.
+- `journal list --limit N` shows only the N most recent decisions, in the table or in JSON. A note says how many were left out.
+- Titles longer than 40 characters are cut short with `...` in the `list` and `due` tables, so rows fit in 80 columns. `show` and `--json` keep the full title.
+- The first decision you record prints the journal file's path. Every `add` prints the command that grades the decision on its review date.
+- Usage errors give the reason and a pointer to `--help`, without the full usage block. Running `journal` alone prints a short summary of the tool.
+- "No decision with id" errors say to run `journal list` to see ids.
+- `journal export` puts a leading apostrophe on text that starts with `=`, `+`, `-`, `@`, a tab or a carriage return, so a spreadsheet shows it as text instead of running it as a formula.
+- Speed did not measurably change. Median of 5 runs over 10,000 decisions, Windows, Python 3.13: 0.1.0 measured `journal stats` at 255 to 357 ms and `journal list` at 238 to 305 ms. 0.2.0 measured `journal stats` at 282 to 305 ms and `journal list` at 248 to 289 ms. The ranges overlap, so the difference is run-to-run noise.
+
 ## 0.1.0 (2026-12-24)
 
 - Record a decision with its title, expected outcome, a confidence from 50 to 99 and a review date (`journal add`).

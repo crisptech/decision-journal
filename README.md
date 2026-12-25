@@ -17,7 +17,14 @@ Run it straight from the project folder:
 python -m journal --help
 ```
 
-To get a `journal` command on your PATH, install the package from the project folder:
+To get a `journal` command on your PATH, install it from GitHub (this needs Git installed):
+
+```powershell
+python -m pip install git+https://github.com/crisptech/decision-journal
+journal --help
+```
+
+Or install from a copy of the project folder:
 
 ```powershell
 python -m pip install .
@@ -47,7 +54,7 @@ journal stats
 
 ## Commands
 
-Decision ids are shown by `list` and `due`.
+Decision ids are shown by `list` and `due`. Run `journal COMMAND --help` for one command's options. Running `journal` alone prints a short summary.
 
 ### `add TITLE --expect TEXT --confidence N`
 
@@ -62,28 +69,60 @@ Records a decision.
 
 `--review-in` and `--review-on` cannot be used together.
 
-### `due`
+Each `add` prints the grading command for the decision's review date. The first decision you record also prints the path of the journal file.
+
+### `edit ID [--title TEXT] [--expect TEXT] [--reasoning TEXT] [--review-in DAYS | --review-on YYYY-MM-DD]`
+
+Changes the words or the review date of a decision. Give at least one option.
+
+- The confidence cannot be changed. It is the forecast that gets scored, so it stays as you first wrote it.
+- Editing never changes a grade.
+- `--reasoning ""` clears the reasoning.
+
+### `due [--quiet]`
 
 Lists ungraded decisions whose review date is today or earlier, soonest first. A review date is a reminder, not a lock: you can grade a decision at any time.
+
+`--quiet` prints nothing. It exits with 1 when something is due and 0 when nothing is, so a scheduler can act on it. See [Reminders](#reminders).
 
 ### `grade ID {right,partly,wrong} [--note TEXT]`
 
 Records how a decision turned out. `right` is a full hit, `partly` is half a hit and `wrong` is a miss. `--note` keeps a short explanation.
 
-Grades are final in this version. Grading a decision that already has a grade is refused. There is no edit or delete command yet.
+Grading a decision again changes its grade. Every grade is kept, and `show` lists them in order. Stats use the latest grade, so changing a grade changes the calibration numbers.
 
-### `list [--open | --graded] [--json]`
+### `list [--open | --graded] [--json] [--limit N]`
 
 Lists decisions, oldest first, as a table. `--open` shows only ungraded decisions and `--graded` shows only graded ones. `--json` prints an array with every field:
 `id`, `title`, `reasoning`, `prediction`, `confidence`, `created_at`, `review_on`, `outcome`, `outcome_note`, `graded_at`.
 
+`--limit N` shows only the N most recent decisions, and a note says how many were left out. Titles longer than 40 characters are cut short with `...` in the table. `show` and `--json` always give the full title.
+
+Deleted decisions are not listed. With no decisions yet, `list` says how to record one.
+
 ### `show ID`
 
-Prints one decision in full, including its reasoning and grade note.
+Prints one decision in full, including its reasoning, its grade note and every grade it has had.
+
+### `delete ID`
+
+Hides a decision from `list`, `due`, `export` and `stats`. The row stays in the journal file, but this version has no command to bring a deleted decision back.
+
+Deleting a graded decision also removes it from the calibration. Delete only entries that were made by mistake, such as a duplicate. Do not delete a decision because it went badly: that makes the numbers look better than they are.
+
+### `export [--out FILE] [--force]`
+
+Writes live decisions as CSV, with every field and the latest grade. Without `--out` it prints to the screen. With `--out`, the command refuses to overwrite a file that already exists unless you pass `--force`.
+
+```powershell
+journal export --out decisions.csv
+```
+
+Text that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading apostrophe, so a spreadsheet shows it as text instead of running it as a formula. Numbers and dates are not changed.
 
 ### `stats [--json]`
 
-Prints the calibration report. See [How calibration is scored](#how-calibration-is-scored). `--json` prints the same numbers as JSON. Average confidence and hit rate are in percent (74.0 means 74 percent).
+Prints the calibration report. See [How calibration is scored](#how-calibration-is-scored). `--json` prints the same numbers as JSON. Average confidence and hit rate are in percent (74.0 means 74 percent). Deleted decisions are left out.
 
 Example, from a scratch journal with ten graded decisions:
 
@@ -106,6 +145,26 @@ Hit rate counts right as 1, partly as 0.5 and wrong as 0.
 
 With fewer than ten graded decisions, `stats` prints only the count and `Grade at least 10 decisions to see calibration.`
 
+## Reminders
+
+The journal sends nothing and runs nothing in the background. `journal due --quiet` gives a scheduler an exit code to act on. Here is an example for Windows that shows a message box each morning when something is due. Install the journal first (see [Install](#install)) so that `journal` is on your PATH.
+
+Save this as `C:\path\to\remind.ps1`:
+
+```powershell
+Add-Type -AssemblyName System.Windows.Forms
+journal due --quiet
+if ($LASTEXITCODE -eq 1) {
+    [System.Windows.Forms.MessageBox]::Show("Decisions are due for review. Run: journal due", "Decision Journal") | Out-Null
+}
+```
+
+Then register it to run at 09:00 every day:
+
+```powershell
+schtasks /Create /TN "Decision Journal reminder" /TR "powershell -NoProfile -WindowStyle Hidden -File C:\path\to\remind.ps1" /SC DAILY /ST 09:00
+```
+
 ## Where your data lives
 
 The journal is one SQLite file, `journal.db`, in this folder:
@@ -120,14 +179,16 @@ $env:DECISION_JOURNAL_DIR = "$env:TEMP\journal-trial"
 journal add "Trial decision" --expect "it works" --confidence 60
 ```
 
-The file records its schema version in SQLite's `user_version` (currently 1). A file written by a newer version of the tool is refused rather than changed. To back up, copy `journal.db` while no command is running.
+The file records its schema version in SQLite's `user_version` (currently 2). A file written by a newer version of the tool is refused rather than changed. To back up, copy `journal.db` while no command is running.
+
+**Upgrading.** The first time this version opens a version 1 file (one written by 0.1.0), it upgrades the file in place and keeps every existing grade in the grade history. Version 0.1.0 cannot open the upgraded file. Copy `journal.db` first if you might go back to 0.1.0.
 
 ## How calibration is scored
 
 Calibration asks one question: when you said a number, how often did it come true?
 
 1. **Hit rate.** Each graded decision scores 1 for `right`, 0.5 for `partly` and 0 for `wrong`.
-2. **Buckets.** Decisions are grouped by stated confidence into five 10-point bands: 50-59, 60-69, 70-79, 80-89 and 90-99. Each band shows:
+2. **Buckets.** Decisions are grouped by stated confidence into five 10-point bands: 50-59, 60-69, 70-79, 80-89 and 90-99. Each decision counts once, with its latest grade. Deleted decisions are left out. Each band shows:
    - `N`: how many graded decisions it holds,
    - `AVG STATED`: the average of the stated confidence values,
    - `HIT RATE`: the average score, as a percent.
@@ -149,6 +210,8 @@ Worked example. Five decisions fall in the 70-79 band with stated confidences 70
 - **Small samples.** Ten decisions spread over five bands leave most bands with one or two entries. Even a band with five entries can swing a long way by chance. A band that reads `overconfident` can be bad luck, so one band is not proof that you are overconfident everywhere.
 - **Calibration is not skill.** Saying 60 percent on coin flips is well calibrated and still useless. The report checks whether your numbers match outcomes. It does not check whether you chose well, or whether you chose things worth deciding.
 - **Your own grading.** You decide whether an outcome was right, partly or wrong, often with the result already known. Grades can drift toward what you hoped for.
+- **Regrading.** A changed grade changes the numbers. A regrade that makes a bad result look better moves the calibration too. `show` keeps every grade, so the change is visible.
+- **Deleting.** A deleted decision leaves the calibration. Deleting the ones that went badly makes the numbers look better than they are.
 - **Selection.** You choose what to record. Leaving out the decisions that went badly makes the numbers look better, and so does logging only the decisions you were sure about.
 - **Early grades.** Grading before the outcome has fully played out treats partial results as final.
 - **Brier numbers do not compare across people.** The score depends on which decisions were logged and how hard they were.
@@ -157,7 +220,8 @@ Worked example. Five decisions fall in the 70-79 band with stated confidences 70
 ## Development
 
 - Run tests with `python -m pytest -q`. `tests/conftest.py` points `DECISION_JOURNAL_DIR` at a temporary folder for every test and fails any test that reaches the default journal folder.
-- Code map: `journal/db.py` (SQLite storage), `journal/stats.py` (calibration; pure functions), `journal/dates.py` (review dates), `journal/cli.py` (commands, output and exit codes), `journal/__main__.py` (`python -m journal`).
+- Code map: `journal/db.py` (SQLite storage, schema version 2 and the upgrade from version 1), `journal/stats.py` (calibration; pure functions), `journal/dates.py` (review dates), `journal/cli.py` (commands, output and exit codes), `journal/__main__.py` (`python -m journal`).
+- Continuous integration: `.github/workflows/test.yml` runs the tests on Windows, macOS and Linux with Python 3.11 and 3.13, on every pull request and on every push to `main`.
 
 ## Changes
 
@@ -167,4 +231,4 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 MIT License. Copyright (c) 2026 Crisp Tech. See [LICENSE](LICENSE).
 
-Built entirely by Claude Haiku 5.5 in a single session.
+Built entirely by Claude Haiku 5.5.

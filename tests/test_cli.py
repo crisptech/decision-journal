@@ -1,3 +1,5 @@
+import csv
+import io
 import json
 import subprocess
 import sys
@@ -168,12 +170,142 @@ def test_grade_then_list_filters(capsys, conn):
     assert all(title in out_all for title in seed_titles)
 
 
-def test_grade_twice_is_refused(capsys, conn):
+def test_grading_again_changes_the_grade_and_show_keeps_the_history(capsys, conn):
     db.add_decision(conn, title="once", prediction="x", confidence=70, review_on=TODAY, now=NOW)
-    run(capsys, "grade", "1", "right")
-    code, _, err = run(capsys, "grade", "1", "wrong")
+    run(capsys, "grade", "1", "right", "--note", "first read")
+    code, out, err = run(capsys, "grade", "1", "wrong", "--note", "second read")
+    assert code == 0
+    assert err == ""
+    assert "Changed decision 1 from right to wrong: once" in out
+
+    code, out, _ = run(capsys, "show", "1")
+    assert code == 0
+    assert "Grade history:" in out
+    assert "right  first read" in out
+    assert "wrong  second read" in out
+
+
+def test_stats_use_the_latest_grade_after_a_regrade(capsys, conn):
+    ids = seed(conn, [(80, "right")] * 10)
+    db.grade_decision(conn, ids[-1], "wrong", now=NOW)
+    code, out, _ = run(capsys, "stats", "--json")
+    assert code == 0
+    data = json.loads(out)
+    eighties = next(bucket for bucket in data["buckets"] if bucket["range"] == "80-89")
+    assert eighties["n"] == 10
+    # Nine rights and one wrong at 80%: hit rate 90.0, Brier (9 * 0.04 + 0.64) / 10 = 0.1.
+    assert eighties["hit_rate"] == 90.0
+    assert data["brier_score"] == pytest.approx(0.1, abs=1e-12)
+
+
+def test_deleted_graded_decisions_leave_the_calibration(capsys, conn):
+    ids = seed(conn, [(70, "right")] * 10)
+    code, _, err = run(capsys, "delete", str(ids[0]))
+    assert code == 0
+    assert err == ""
+    code, out, _ = run(capsys, "stats")
+    assert "Graded decisions: 9" in out
+    assert "Grade at least 10 decisions to see calibration." in out
+
+
+def test_delete_hides_a_decision_from_every_view_but_keeps_the_row(capsys, conn):
+    db.add_decision(conn, title="keep me", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    db.add_decision(conn, title="remove me", prediction="x", confidence=60, review_on=TODAY, now=NOW)
+    code, out, err = run(capsys, "delete", "2")
+    assert code == 0
+    assert err == ""
+    assert "Deleted decision 2: remove me" in out
+
+    _, listed, _ = run(capsys, "list")
+    _, due, _ = run(capsys, "due")
+    _, exported, _ = run(capsys, "export")
+    assert "keep me" in listed and "remove me" not in listed
+    assert "keep me" in due and "remove me" not in due
+    assert "keep me" in exported and "remove me" not in exported
+    assert conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0] == 2
+
+
+def test_delete_unknown_id_is_refused(capsys):
+    code, _, err = run(capsys, "delete", "77")
     assert code == 1
-    assert "already graded as right" in err
+    assert "no decision with id 77" in err
+
+
+def test_due_quiet_prints_nothing_and_signals_through_the_exit_code(capsys, conn):
+    assert run(capsys, "due", "--quiet") == (0, "", "")
+    db.add_decision(conn, title="due", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    assert run(capsys, "due", "--quiet") == (1, "", "")
+
+
+def test_edit_changes_words_and_review_date_from_the_command_line(capsys, conn):
+    run(capsys, "add", "Hire Sam", "--expect", "offer accepted", "--confidence", "70")
+    code, out, err = run(capsys, "edit", "1", "--title", "Hire Sam Lee", "--review-in", "30d")
+    assert code == 0
+    assert err == ""
+    assert "Updated decision 1: Hire Sam Lee" in out
+    assert "Review on 2027-01-23." in out
+    edited = db.get_decision(conn, 1)
+    assert (edited.title, edited.confidence, edited.review_on) == ("Hire Sam Lee", 70, "2027-01-23")
+
+
+def test_edit_refuses_confidence_and_an_empty_change(capsys, conn):
+    run(capsys, "add", "Hire Sam", "--expect", "offer accepted", "--confidence", "70")
+    code, _, err = run(capsys, "edit", "1", "--confidence", "90")
+    assert code == 2
+    assert "unrecognized arguments" in err
+    code, _, err = run(capsys, "edit", "1")
+    assert code == 1
+    assert "nothing to change" in err
+    assert db.get_decision(conn, 1).confidence == 70
+
+
+def test_export_writes_every_field_as_csv(capsys, conn):
+    run(capsys, "add", "Hire Sam", "--expect", "offer, accepted", "--confidence", "70", "--reasoning", 'said "yes"')
+    code, out, err = run(capsys, "export")
+    assert code == 0
+    assert err == ""
+    rows = list(csv.reader(io.StringIO(out)))
+    assert rows[0] == [
+        "id",
+        "title",
+        "reasoning",
+        "prediction",
+        "confidence",
+        "created_at",
+        "review_on",
+        "outcome",
+        "outcome_note",
+        "graded_at",
+    ]
+    assert rows[1][:5] == ["1", "Hire Sam", 'said "yes"', "offer, accepted", "70"]
+    assert rows[1][7:] == ["", "", ""]
+
+
+def test_export_shows_the_latest_grade(capsys, conn):
+    db.add_decision(conn, title="graded twice", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    run(capsys, "grade", "1", "right")
+    run(capsys, "grade", "1", "partly", "--note", "closer look")
+    _, out, _ = run(capsys, "export")
+    row = next(csv.DictReader(io.StringIO(out)))
+    assert row["outcome"] == "partly"
+    assert row["outcome_note"] == "closer look"
+
+
+def test_export_to_a_file_refuses_to_overwrite_without_force(capsys, conn, tmp_path):
+    run(capsys, "add", "Hire Sam", "--expect", "offer accepted", "--confidence", "70")
+    target = tmp_path / "decisions.csv"
+    code, out, _ = run(capsys, "export", "--out", str(target))
+    assert code == 0
+    assert "Exported 1 decision to" in out
+    assert target.read_text(encoding="utf-8").startswith("id,title,")
+
+    code, _, err = run(capsys, "export", "--out", str(target))
+    assert code == 1
+    assert "already exists; use --force" in err
+
+    code, out, _ = run(capsys, "export", "--out", str(target), "--force")
+    assert code == 0
+    assert "Exported 1 decision to" in out
 
 
 def test_grade_unknown_id_is_refused(capsys):
@@ -215,7 +347,7 @@ def test_list_json_is_an_array_of_decisions(capsys, conn):
 def test_list_when_empty(capsys):
     code, out, _ = run(capsys, "list")
     assert code == 0
-    assert out.strip() == "No decisions match."
+    assert out.strip() == "No decisions yet. Record one with: journal add TITLE --expect TEXT --confidence N"
 
 
 def test_show_prints_every_field(capsys, conn):
@@ -333,7 +465,7 @@ def test_help_exits_cleanly(capsys):
     code, out, _ = run(capsys, "--help")
     assert code == 0
     assert "usage: journal" in out
-    for command in ("add", "due", "grade", "list", "show", "stats"):
+    for command in ("add", "edit", "due", "grade", "list", "show", "delete", "export", "stats"):
         assert command in out
 
 
@@ -362,3 +494,120 @@ def test_python_dash_m_entry_point_runs_against_the_scratch_folder(conn):
     )
     assert result.returncode == 0, result.stderr
     assert "Grade at least 10 decisions to see calibration." in result.stdout
+
+
+def test_filtered_empty_list_names_the_filter(capsys, conn):
+    db.add_decision(conn, title="open one", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    code, out, _ = run(capsys, "list", "--graded")
+    assert code == 0
+    assert out.strip() == "No graded decisions."
+    code, out, _ = run(capsys, "list", "--open")
+    assert "open one" in out
+
+
+def test_list_limit_shows_the_newest_rows_and_says_how_many_were_left_out(capsys, conn):
+    for index in range(5):
+        db.add_decision(conn, title=f"row {index}", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    code, out, err = run(capsys, "list", "--limit", "2")
+    assert code == 0
+    assert "row 3" in out and "row 4" in out
+    assert "row 2" not in out
+    assert "Showing the 2 most recent of 5 decisions" in err
+
+
+def test_list_limit_applies_to_json(capsys, conn):
+    for index in range(3):
+        db.add_decision(conn, title=f"row {index}", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    code, out, _ = run(capsys, "list", "--json", "--limit", "1")
+    assert code == 0
+    assert [row["title"] for row in json.loads(out)] == ["row 2"]
+
+
+@pytest.mark.parametrize("value", ["0", "-3", "many"])
+def test_list_limit_must_be_a_positive_whole_number(capsys, value):
+    code, _, err = run(capsys, "list", "--limit", value)
+    assert code == 2
+    assert "takes a whole number of 1 or more" in err
+
+
+def test_first_add_names_the_file_and_the_grading_step(capsys, conn):
+    code, out, _ = run(capsys, "add", "Hire Sam", "--expect", "offer accepted", "--confidence", "70")
+    assert code == 0
+    assert f"Journal file: {db.db_path()}" in out
+    assert "Grade it on 2027-03-24 with: journal grade 1 right|partly|wrong" in out
+
+
+def test_later_adds_do_not_repeat_the_file_line(capsys, conn):
+    run(capsys, "add", "first", "--expect", "x", "--confidence", "70")
+    code, out, _ = run(capsys, "add", "second", "--expect", "x", "--confidence", "70")
+    assert code == 0
+    assert "Journal file:" not in out
+    assert "Grade it on 2027-03-24 with: journal grade 2 right|partly|wrong" in out
+
+
+def test_running_with_no_command_explains_the_tool(capsys):
+    code, _, err = run(capsys)
+    assert code == 2
+    assert "Record decisions with a confidence" in err
+    assert "Run journal COMMAND --help" in err
+
+
+def test_bad_flags_give_the_reason_without_the_usage_block(capsys):
+    code, _, err = run(capsys, "add", "Flip", "--expect", "x", "--confidence", "45")
+    assert code == 2
+    assert "usage:" not in err
+    assert "confidence 45 is outside 50 to 99" in err
+    assert "See journal add --help" in err
+
+
+def test_bad_outcome_word_gives_the_choices_without_the_usage_block(capsys, conn):
+    db.add_decision(conn, title="word", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    code, _, err = run(capsys, "grade", "1", "maybe")
+    assert code == 2
+    assert "usage:" not in err
+    assert "invalid choice: 'maybe'" in err
+    assert all(word in err for word in ("right", "partly", "wrong"))
+
+
+def test_unknown_id_says_where_to_find_ids(capsys):
+    code, _, err = run(capsys, "show", "5")
+    assert code == 1
+    assert "no decision with id 5" in err
+    assert "journal list" in err
+
+
+def test_long_titles_keep_list_and_due_rows_within_80_columns(capsys, conn):
+    long_title = (
+        "Switch the regional billing provider to a cheaper vendor once the contract review finishes in spring"
+    )
+    db.add_decision(conn, title=long_title, prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    db.add_decision(conn, title="Hire Sam", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    _, listed, _ = run(capsys, "list")
+    _, due, _ = run(capsys, "due")
+    for table in (listed, due):
+        assert all(len(line) <= 80 for line in table.splitlines())
+    assert "..." in listed.splitlines()[1]
+    assert "Hire Sam" in listed.splitlines()[2]
+    _, shown, _ = run(capsys, "show", "1")
+    assert long_title in shown
+    _, as_json, _ = run(capsys, "list", "--json")
+    assert json.loads(as_json)[0]["title"] == long_title
+
+
+def test_export_guards_text_that_a_spreadsheet_would_run_as_a_formula(capsys, conn):
+    db.add_decision(
+        conn,
+        title='=HYPERLINK("https://example.com")',
+        prediction="+1 vendor",
+        confidence=70,
+        review_on=TODAY,
+        reasoning="-see note",
+        now=NOW,
+    )
+    _, out, _ = run(capsys, "export")
+    row = next(csv.DictReader(io.StringIO(out)))
+    assert row["title"] == '\'=HYPERLINK("https://example.com")'
+    assert row["prediction"] == "'+1 vendor"
+    assert row["reasoning"] == "'-see note"
+    assert row["confidence"] == "70"
+    assert row["review_on"] == "2026-12-24"
