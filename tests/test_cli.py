@@ -231,6 +231,52 @@ def test_delete_unknown_id_is_refused(capsys):
     assert "no decision with id 77" in err
 
 
+def test_restore_brings_a_deleted_decision_back(capsys, conn):
+    db.add_decision(conn, title="come back", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    run(capsys, "delete", "1")
+    code, out, err = run(capsys, "restore", "1")
+    assert (code, err) == (0, "")
+    assert "Restored decision 1: come back" in out
+    _, listed, _ = run(capsys, "list")
+    assert "come back" in listed
+
+
+def test_delete_prints_the_command_that_restores(capsys, conn):
+    db.add_decision(conn, title="x", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    _, out, _ = run(capsys, "delete", "1")
+    assert "Restore it with: journal restore 1" in out
+
+
+def test_restore_refuses_a_live_decision(capsys, conn):
+    db.add_decision(conn, title="x", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    code, _, err = run(capsys, "restore", "1")
+    assert code == 1
+    assert "decision 1 is not deleted" in err
+
+
+def test_restore_refuses_an_unknown_id(capsys):
+    code, _, err = run(capsys, "restore", "77")
+    assert code == 1
+    assert "no deleted decision with id 77" in err
+
+
+def test_restored_graded_decision_counts_in_stats_again(capsys, conn):
+    ids = seed(conn, [(70, "right")] * 10)
+    run(capsys, "delete", str(ids[0]))
+    _, out, _ = run(capsys, "stats")
+    assert "Graded decisions: 9" in out
+    run(capsys, "restore", str(ids[0]))
+    _, out, _ = run(capsys, "stats")
+    assert "Graded decisions: 10" in out
+    assert "Grade at least 10 decisions" not in out
+
+
+def test_help_lists_restore(capsys):
+    code, out, _ = run(capsys, "--help")
+    assert code == 0
+    assert "restore" in out
+
+
 def test_due_quiet_prints_nothing_and_signals_through_the_exit_code(capsys, conn):
     assert run(capsys, "due", "--quiet") == (0, "", "")
     db.add_decision(conn, title="due", prediction="x", confidence=70, review_on=TODAY, now=NOW)

@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Restore a deleted decision with `journal restore ID`. Its grades and grade history come back with it. `journal delete` prints the command to use.
+
 ## 0.2.0 (2026-12-24)
 
 - Install straight from GitHub with `python -m pip install git+https://github.com/crisptech/decision-journal`.
