@@ -225,6 +225,23 @@ def test_delete_hides_a_decision_from_every_view_but_keeps_the_row(capsys, conn)
     assert conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0] == 2
 
 
+def test_list_deleted_shows_only_the_hidden_decisions(capsys, conn):
+    db.add_decision(conn, title="keep me", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    db.add_decision(conn, title="remove me", prediction="x", confidence=60, review_on=TODAY, now=NOW)
+    run(capsys, "delete", "2")
+    code, out, err = run(capsys, "list", "--deleted")
+    assert code == 0
+    assert err == ""
+    assert "remove me" in out and "keep me" not in out
+
+
+def test_list_deleted_with_nothing_deleted_says_so(capsys, conn):
+    db.add_decision(conn, title="keep me", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    code, out, _ = run(capsys, "list", "--deleted")
+    assert code == 0
+    assert "No deleted decisions." in out
+
+
 def test_delete_unknown_id_is_refused(capsys):
     code, _, err = run(capsys, "delete", "77")
     assert code == 1

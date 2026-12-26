@@ -198,11 +198,15 @@ def get_decision(conn: sqlite3.Connection, decision_id: int) -> Decision | None:
 
 
 def list_decisions(conn: sqlite3.Connection, status: str = "all") -> list[Decision]:
-    """Live decisions, oldest first. ``status`` is "all", "open" or "graded"."""
+    """Decisions, oldest first. ``status`` is "all", "open", "graded" or "deleted".
+
+    "all", "open" and "graded" leave out deleted decisions. "deleted" lists only them.
+    """
     where = {
         "all": "WHERE deleted_at IS NULL",
         "open": "WHERE deleted_at IS NULL AND outcome IS NULL",
         "graded": "WHERE deleted_at IS NULL AND outcome IS NOT NULL",
+        "deleted": "WHERE deleted_at IS NOT NULL",
     }
     if status not in where:
         raise ValueError(f"unknown status {status!r}")

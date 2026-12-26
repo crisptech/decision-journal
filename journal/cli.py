@@ -122,6 +122,9 @@ def build_parser() -> argparse.ArgumentParser:
     state = listing.add_mutually_exclusive_group()
     state.add_argument("--open", action="store_true", help="only decisions not yet graded")
     state.add_argument("--graded", action="store_true", help="only graded decisions")
+    state.add_argument(
+        "--deleted", action="store_true", help="only deleted decisions, to find an id to restore"
+    )
     listing.add_argument("--json", action="store_true", help="print JSON instead of a table")
     listing.add_argument(
         "--limit", type=_limit_arg, metavar="N", help="show only the N most recent decisions"
@@ -256,6 +259,8 @@ def cmd_grade(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -
 
 def cmd_list(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
     status = "open" if args.open else "graded" if args.graded else "all"
+    if args.deleted:
+        status = "deleted"
     rows = db.list_decisions(conn, status)
     shown = rows if args.limit is None else rows[-args.limit :]
     if args.limit is not None and len(rows) > args.limit:
@@ -279,6 +284,8 @@ def _empty_list_message(status: str) -> str:
         return "No open decisions."
     if status == "graded":
         return "No graded decisions."
+    if status == "deleted":
+        return "No deleted decisions."
     return "No decisions yet. Record one with: journal add TITLE --expect TEXT --confidence N"
 
 
