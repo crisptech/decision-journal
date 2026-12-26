@@ -91,14 +91,14 @@ Records how a decision turned out. `right` is a full hit, `partly` is half a hit
 
 Grading a decision again changes its grade. Every grade is kept, and `show` lists them in order. Stats use the latest grade, so changing a grade changes the calibration numbers.
 
-### `list [--open | --graded] [--json] [--limit N]`
+### `list [--open | --graded | --deleted] [--json] [--limit N]`
 
-Lists decisions, oldest first, as a table. `--open` shows only ungraded decisions and `--graded` shows only graded ones. `--json` prints an array with every field:
+Lists decisions, oldest first, as a table. `--open` shows only ungraded decisions and `--graded` shows only graded ones. `--deleted` shows only the decisions hidden with `delete`, so you can find the id to pass to `restore`. `--json` prints an array with every field:
 `id`, `title`, `reasoning`, `prediction`, `confidence`, `created_at`, `review_on`, `outcome`, `outcome_note`, `graded_at`.
 
 `--limit N` shows only the N most recent decisions, and a note says how many were left out. Titles longer than 40 characters are cut short with `...` in the table. `show` and `--json` always give the full title.
 
-Deleted decisions are not listed. With no decisions yet, `list` says how to record one.
+Deleted decisions are not listed unless you pass `--deleted`. With no decisions yet, `list` says how to record one.
 
 ### `show ID`
 
@@ -114,7 +114,7 @@ Deleting a graded decision also removes it from the calibration. Delete only ent
 
 Brings a deleted decision back. Its grades and grade history come back with it, and it returns to `list`, `due`, `export` and `stats`. A restored graded decision counts in the calibration numbers again.
 
-`journal delete` prints the command to restore the decision it has just hidden. Deleted decisions are not listed, so the id from that output is the one to use.
+`journal delete` prints the command to restore the decision it has just hidden. Deleted decisions are not listed by default, so the id from that output is the one to use. You can also find it with `journal list --deleted`.
 
 ### `export [--out FILE] [--force]`
 

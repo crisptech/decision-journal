@@ -194,8 +194,11 @@ def test_list_filters_by_status(conn):
     assert [d.title for d in db.list_decisions(conn)] == ["one", "two", "three"]
     assert [d.title for d in db.list_decisions(conn, "open")] == ["one", "three"]
     assert [d.title for d in db.list_decisions(conn, "graded")] == ["two"]
+    db.delete_decision(conn, 3, now=NOW)
+    assert [d.title for d in db.list_decisions(conn)] == ["one", "two"]
+    assert [d.title for d in db.list_decisions(conn, "deleted")] == ["three"]
     with pytest.raises(ValueError):
-        db.list_decisions(conn, "deleted")
+        db.list_decisions(conn, "archived")
 
 
 def test_due_returns_open_decisions_whose_review_day_has_arrived(conn):
