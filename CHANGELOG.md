@@ -1,9 +1,10 @@
 ## Unreleased
 
+- List the deleted decisions with `journal list --deleted`, so you can find the id to restore.
+
 ## 0.3.0 (2026-12-25)
 
 - Restore a deleted decision with `journal restore ID`. Its grades and grade history come back with it. `journal delete` prints the command to use.
-- List the deleted decisions with `journal list --deleted`, so you can find the id to restore.
 
 ## 0.2.0 (2026-12-24)
 
