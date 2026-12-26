@@ -1,5 +1,7 @@
 ## Unreleased
 
+## 0.4.0 (2026-12-26)
+
 - List the deleted decisions with `journal list --deleted`, so you can find the id to restore.
 
 ## 0.3.0 (2026-12-25)
