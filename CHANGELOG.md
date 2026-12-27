@@ -1,5 +1,7 @@
 ## Unreleased
 
+## 0.5.0 (2026-12-27)
+
 - `journal stats --since 90d` counts only the decisions graded in the last 90 days. `--since 2026-09-01` starts the window at a date. The window follows each decision's latest grade. A `Window:` line shows the start date.
 - `journal stats --json` has a new `since` field, `null` when no window is given.
 - `journal due --within 7d` also lists the decisions whose review date falls in the next 7 days. With `--quiet`, it exits 1 when any of them is due or coming up.
