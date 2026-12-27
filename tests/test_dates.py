@@ -6,11 +6,39 @@ from journal.dates import (
     DEFAULT_REVIEW_IN,
     parse_review_in,
     parse_review_on,
+    parse_since,
     resolve_review_date,
 )
 from journal.errors import JournalError
 
 TODAY = date(2026, 12, 24)
+
+
+def test_parse_since_counts_back_from_today():
+    assert parse_since("90d", TODAY) == date(2026, 9, 25)
+    assert parse_since("1d", TODAY) == date(2026, 12, 23)
+
+
+def test_parse_since_accepts_today_and_earlier_dates():
+    assert parse_since("2026-12-24", TODAY) == TODAY
+    assert parse_since("2026-01-01", TODAY) == date(2026, 1, 1)
+
+
+@pytest.mark.parametrize("text", ["-5d", "90", "2w", "", "2026-02-30"])
+def test_parse_since_rejects_bad_values(text):
+    with pytest.raises(JournalError, match="--since"):
+        parse_since(text, TODAY)
+
+
+@pytest.mark.parametrize("text", ["0d", "36501d"])
+def test_parse_since_rejects_days_outside_the_range(text):
+    with pytest.raises(JournalError, match="between 1d and 36500d"):
+        parse_since(text, TODAY)
+
+
+def test_parse_since_rejects_a_future_date():
+    with pytest.raises(JournalError, match="in the future"):
+        parse_since("2027-01-01", TODAY)
 
 
 def test_review_in_90_days_crosses_the_year_end():

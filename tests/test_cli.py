@@ -504,12 +504,53 @@ def test_stats_json_below_the_gate(capsys, conn):
     data = json.loads(out)
     assert data == {
         "graded": 3,
+        "since": None,
         "min_graded": 10,
         "ready": False,
         "brier_score": None,
         "buckets": [],
         "insights": [],
     }
+
+
+def test_stats_since_counts_only_recent_grades(capsys, conn):
+    old = NOW - timedelta(days=120)
+    for index in range(10):
+        decision_id = db.add_decision(
+            conn, title=f"old {index}", prediction="x", confidence=70, review_on=TODAY, now=old
+        )
+        db.grade_decision(conn, decision_id, "right", now=old)
+    seed(conn, [(70, "right")] * 10)
+    code, out, err = run(capsys, "stats", "--since", "90d")
+    assert code == 0
+    assert err == ""
+    assert "Window: graded since 2026-09-25" in out
+    assert "Graded decisions: 10" in out
+    code, out, _ = run(capsys, "stats")
+    assert "Window:" not in out
+    assert "Graded decisions: 20" in out
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("0d", "between 1d and 36500d"),
+        ("later", "--since takes"),
+        ("2027-01-01", "in the future"),
+    ],
+)
+def test_stats_since_refuses_a_bad_window(capsys, conn, text, message):
+    code, out, err = run(capsys, "stats", "--since", text)
+    assert code == 1
+    assert out == ""
+    assert message in err
+
+
+def test_stats_json_reports_the_window(capsys, conn):
+    seed(conn, [(70, "right")] * 3)
+    code, out, _ = run(capsys, "stats", "--since", "90d", "--json")
+    assert code == 0
+    assert json.loads(out)["since"] == "2026-09-25"
 
 
 def test_no_command_is_a_usage_error(capsys):

@@ -13,12 +13,12 @@ import json
 import sqlite3
 import sys
 from collections.abc import Callable, Sequence
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, NoReturn, TextIO
 
 from . import db, stats
-from .dates import DEFAULT_REVIEW_IN, resolve_review_date
+from .dates import DEFAULT_REVIEW_IN, parse_since, resolve_review_date
 from .errors import JournalError
 
 Handler = Callable[[sqlite3.Connection, argparse.Namespace, date], int]
@@ -154,6 +154,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     stat = commands.add_parser("stats", help="calibration: stated confidence against outcomes")
     stat.add_argument("--json", action="store_true", help="print JSON instead of text")
+    stat.add_argument(
+        "--since",
+        metavar="WINDOW",
+        help="only count decisions graded since WINDOW, such as 90d or 2026-09-01",
+    )
     stat.set_defaults(handler=cmd_stats)
 
     return parser
@@ -348,14 +353,20 @@ def cmd_export(conn: sqlite3.Connection, args: argparse.Namespace, today: date) 
 
 
 def cmd_stats(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
-    pairs = [(row.confidence, row.outcome) for row in db.list_decisions(conn, "graded")]
+    since = parse_since(args.since, today) if args.since else None
+    graded = db.list_decisions(conn, "graded")
+    if since is not None:
+        graded = [row for row in graded if _graded_on(row) >= since]
+    pairs = [(row.confidence, row.outcome) for row in graded]
     calibration = stats.summarize(pairs)
     insights = stats.insight_lines(calibration)
 
     if args.json:
-        print(json.dumps(_stats_json(calibration, insights), indent=2))
+        print(json.dumps(_stats_json(calibration, insights, since), indent=2))
         return 0
 
+    if since is not None:
+        print(f"Window: graded since {since.isoformat()}")
     print(f"Graded decisions: {calibration.graded}")
     if not calibration.ready:
         print(f"Grade at least {stats.MIN_GRADED} decisions to see calibration.")
@@ -400,9 +411,17 @@ def _csv_safe(value: object) -> object:
     return value
 
 
-def _stats_json(calibration: stats.Calibration, insights: list[str]) -> dict[str, Any]:
+def _graded_on(row: db.Decision) -> date:
+    """The day of the latest grade. The journal stores grade times in UTC, so this is the UTC day."""
+    return datetime.fromisoformat(row.graded_at).date()
+
+
+def _stats_json(
+    calibration: stats.Calibration, insights: list[str], since: date | None
+) -> dict[str, Any]:
     return {
         "graded": calibration.graded,
+        "since": since.isoformat() if since else None,
         "min_graded": stats.MIN_GRADED,
         "ready": calibration.ready,
         "brier_score": calibration.brier,

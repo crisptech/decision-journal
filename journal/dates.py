@@ -28,6 +28,27 @@ def parse_review_in(text: str, today: date) -> date:
     return today + timedelta(days=days)
 
 
+def parse_since(text: str, today: date) -> date:
+    """Turn "90d" into the day 90 days before today, or take an ISO date that is today or earlier."""
+    value = text.strip()
+    if _DAYS.fullmatch(value):
+        days = int(value[:-1])
+        if not 1 <= days <= MAX_REVIEW_DAYS:
+            raise JournalError(f"--since must be between 1d and {MAX_REVIEW_DAYS}d, got {text!r}")
+        return today - timedelta(days=days)
+    if not _ISO_DATE.fullmatch(value):
+        raise JournalError(
+            f"--since takes a number of days such as 90d or a date such as 2026-09-01, got {text!r}"
+        )
+    try:
+        since = date.fromisoformat(value)
+    except ValueError:
+        raise JournalError(f"--since {value} is not a real calendar date") from None
+    if since > today:
+        raise JournalError(f"--since {value} is in the future; use today or an earlier date")
+    return since
+
+
 def parse_review_on(text: str, today: date) -> date:
     """Parse an ISO date (YYYY-MM-DD) that is today or later."""
     value = text.strip()

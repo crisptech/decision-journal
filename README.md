@@ -50,6 +50,7 @@ journal grade 2 partly --note "failed payments fell 40 percent, not 60"
 journal list
 journal show 2
 journal stats
+journal stats --since 90d
 ```
 
 ## Commands
@@ -126,9 +127,11 @@ journal export --out decisions.csv
 
 Text that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading apostrophe, so a spreadsheet shows it as text instead of running it as a formula. Numbers and dates are not changed.
 
-### `stats [--json]`
+### `stats [--since WINDOW] [--json]`
 
 Prints the calibration report. See [How calibration is scored](#how-calibration-is-scored). `--json` prints the same numbers as JSON. Average confidence and hit rate are in percent (74.0 means 74 percent). Deleted decisions are left out.
+
+`--since WINDOW` counts only the decisions whose latest grade falls inside the window, and prints a `Window:` line above the count. `WINDOW` is a number of days with `d`, such as `90d` for the last 90 days, or a date such as `2026-09-01`. It cannot be in the future. Without `--since`, `stats` covers every graded decision. `--json` adds a `since` field, which is `null` when there is no window.
 
 Example, from a scratch journal with ten graded decisions:
 
