@@ -413,6 +413,43 @@ def test_list_when_empty(capsys):
     assert out.strip() == "No decisions yet. Record one with: journal add TITLE --expect TEXT --confidence N"
 
 
+def test_find_prints_matching_decisions_oldest_first(capsys, conn):
+    db.add_decision(conn, title="Sam, second", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    db.add_decision(conn, title="Move office", prediction="x", confidence=60, review_on=TODAY, now=NOW)
+    db.add_decision(conn, title="Hire Sam", prediction="x", confidence=65, review_on=TODAY, now=NOW)
+    code, out, err = run(capsys, "find", "sam")
+    assert code == 0
+    assert err == ""
+    assert "Move office" not in out
+    assert "CONFIDENCE" in out.splitlines()[0]
+    assert out.index("Sam, second") < out.index("Hire Sam")
+
+
+def test_find_json_is_an_array_of_matches(capsys, conn):
+    db.add_decision(conn, title="Hire Sam", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    db.add_decision(conn, title="Move office", prediction="x", confidence=60, review_on=TODAY, now=NOW)
+    code, out, _ = run(capsys, "find", "SAM", "--json")
+    assert code == 0
+    assert [row["title"] for row in json.loads(out)] == ["Hire Sam"]
+
+
+def test_find_with_no_match_says_so_and_exits_1(capsys, conn):
+    seed(conn, [(70, "right")])
+    code, out, err = run(capsys, "find", "zebra")
+    assert code == 1
+    assert out == ""
+    assert err.strip() == 'No decisions match "zebra".'
+
+
+@pytest.mark.parametrize("text", ["", "   "])
+def test_find_refuses_blank_text(capsys, conn, text):
+    seed(conn, [(70, "right")])
+    code, out, err = run(capsys, "find", text)
+    assert code == 1
+    assert out == ""
+    assert "needs some text" in err
+
+
 def test_show_prints_every_field(capsys, conn):
     run(capsys, "add", "Hire Sam", "--expect", "offer accepted", "--confidence", "70", "--reasoning", "good fit")
     code, out, _ = run(capsys, "show", "1")

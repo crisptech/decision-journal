@@ -49,6 +49,7 @@ journal due
 journal due --within 7d
 journal grade 2 partly --note "failed payments fell 40 percent, not 60"
 journal list
+journal find sam
 journal show 2
 journal stats
 journal stats --since 90d
@@ -56,7 +57,7 @@ journal stats --since 90d
 
 ## Commands
 
-Decision ids are shown by `list` and `due`. Run `journal COMMAND --help` for one command's options. Running `journal` alone prints a short summary.
+Decision ids are shown by `list`, `find` and `due`. Run `journal COMMAND --help` for one command's options. Running `journal` alone prints a short summary.
 
 ### `add TITLE --expect TEXT --confidence N`
 
@@ -103,6 +104,12 @@ Lists decisions, oldest first, as a table. `--open` shows only ungraded decision
 `--limit N` shows only the N most recent decisions, and a note says how many were left out. Titles longer than 40 characters are cut short with `...` in the table. `show` and `--json` always give the full title.
 
 Deleted decisions are not listed unless you pass `--deleted`. With no decisions yet, `list` says how to record one.
+
+### `find TEXT [--json]`
+
+Finds the live decisions whose title, expectation or reasoning contains TEXT, ignoring case, so you can get the id for `show`, `edit` or `grade` without scanning `list`. The table has the same columns as `list`, oldest first. `--json` prints the same array as `list --json`. Grade notes are not searched, and deleted decisions are left out.
+
+If nothing matches, `find` says so on stderr and exits with 1.
 
 ### `show ID`
 

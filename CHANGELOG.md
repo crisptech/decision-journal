@@ -1,5 +1,7 @@
 ## Unreleased
 
+- `journal find TEXT` lists the decisions whose title, expectation or reasoning contains TEXT, ignoring case, so you can find an id without scanning `list`. It exits 1 when nothing matches.
+
 ## 0.5.0 (2026-12-27)
 
 - `journal stats --since 90d` counts only the decisions graded in the last 90 days. `--since 2026-09-01` starts the window at a date. The window follows each decision's latest grade. A `Window:` line shows the start date.

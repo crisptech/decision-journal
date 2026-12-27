@@ -136,6 +136,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     listing.set_defaults(handler=cmd_list)
 
+    finder = commands.add_parser(
+        "find", help="find decisions whose title, expectation or reasoning contains TEXT"
+    )
+    finder.add_argument("text", metavar="TEXT", help="words to look for, ignoring case")
+    finder.add_argument("--json", action="store_true", help="print JSON instead of a table")
+    finder.set_defaults(handler=cmd_find)
+
     show = commands.add_parser("show", help="show one decision in full, with its grade history")
     show.add_argument("id", type=int, help="decision id from list")
     show.set_defaults(handler=cmd_show)
@@ -293,6 +300,18 @@ def cmd_list(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
         print(_empty_list_message(status))
         return 0
     print(_decision_table(shown))
+    return 0
+
+
+def cmd_find(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
+    rows = db.search_decisions(conn, args.text)
+    if not rows:
+        print(f'No decisions match "{args.text.strip()}".', file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps([dataclasses.asdict(row) for row in rows], indent=2))
+        return 0
+    print(_decision_table(rows))
     return 0
 
 

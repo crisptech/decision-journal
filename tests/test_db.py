@@ -201,6 +201,40 @@ def test_list_filters_by_status(conn):
         db.list_decisions(conn, "archived")
 
 
+def test_search_matches_title_prediction_and_reasoning_ignoring_case(conn):
+    _add(conn, title="Hire Sam", prediction="offer accepted")
+    _add(conn, title="Switch vendor", prediction="costs drop", reasoning="Sam reviewed the quote")
+    _add(conn, title="Move office", prediction="staff stay calm", reasoning="lease ends in May")
+
+    assert [d.title for d in db.search_decisions(conn, "sam")] == ["Hire Sam", "Switch vendor"]
+    assert [d.title for d in db.search_decisions(conn, "OFFER")] == ["Hire Sam"]
+    assert [d.title for d in db.search_decisions(conn, "stay calm")] == ["Move office"]
+    assert [d.title for d in db.search_decisions(conn, "lease")] == ["Move office"]
+    assert [d.title for d in db.search_decisions(conn, "  sam ")] == ["Hire Sam", "Switch vendor"]
+    assert db.search_decisions(conn, "nothing like this") == []
+
+
+def test_search_folds_case_for_accented_text(conn):
+    _add(conn, title="Café move")
+    assert [d.title for d in db.search_decisions(conn, "CAFÉ")] == ["Café move"]
+
+
+def test_search_skips_deleted_decisions_and_grade_notes(conn):
+    _add(conn, title="Hire Sam")
+    _add(conn, title="Hire Pat")
+    db.delete_decision(conn, 2, now=NOW)
+    db.grade_decision(conn, 1, "right", note="Sam stayed on", now=NOW)
+
+    assert [d.title for d in db.search_decisions(conn, "hire")] == ["Hire Sam"]
+    assert db.search_decisions(conn, "stayed on") == []
+
+
+@pytest.mark.parametrize("text", ["", "   "])
+def test_search_refuses_blank_text(conn, text):
+    with pytest.raises(JournalError, match="needs some text"):
+        db.search_decisions(conn, text)
+
+
 def test_due_returns_open_decisions_whose_review_day_has_arrived(conn):
     _add(conn, title="due today", review_on=TODAY)
     _add(conn, title="due last week", review_on=TODAY - timedelta(days=7))

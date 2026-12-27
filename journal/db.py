@@ -214,6 +214,23 @@ def list_decisions(conn: sqlite3.Connection, status: str = "all") -> list[Decisi
     return [_to_decision(row) for row in rows]
 
 
+def search_decisions(conn: sqlite3.Connection, text: str) -> list[Decision]:
+    """Live decisions whose title, prediction or reasoning contains ``text``, ignoring case, oldest first.
+
+    Grade notes are not searched.
+    """
+    needle = text.strip().casefold()
+    if not needle:
+        raise JournalError("find needs some text to search for, such as: journal find sam")
+    return [
+        decision
+        for decision in list_decisions(conn, "all")
+        if needle in decision.title.casefold()
+        or needle in decision.prediction.casefold()
+        or needle in (decision.reasoning or "").casefold()
+    ]
+
+
 def due_decisions(conn: sqlite3.Connection, today: date, horizon: date | None = None) -> list[Decision]:
     """Ungraded live decisions whose review date is on or before the horizon (today by default), soonest first."""
     cutoff = horizon or today
