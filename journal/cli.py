@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, NoReturn, TextIO
 
 from . import db, stats
-from .dates import DEFAULT_REVIEW_IN, parse_since, resolve_review_date
+from .dates import DEFAULT_REVIEW_IN, parse_since, parse_within, resolve_review_date
 from .errors import JournalError
 
 Handler = Callable[[sqlite3.Connection, argparse.Namespace, date], int]
@@ -104,9 +104,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     due = commands.add_parser("due", help="show ungraded decisions whose review date has arrived")
     due.add_argument(
+        "--within",
+        metavar="WINDOW",
+        help="also list decisions whose review date falls within WINDOW days, such as 7d",
+    )
+    due.add_argument(
         "--quiet",
         action="store_true",
-        help="print nothing; exit 1 if anything is due, 0 otherwise (for a scheduler)",
+        help="print nothing; exit 1 if anything is due (or coming up with --within), 0 otherwise (for a scheduler)",
     )
     due.set_defaults(handler=cmd_due)
 
@@ -238,12 +243,19 @@ def cmd_edit(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
 
 
 def cmd_due(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
-    rows = db.due_decisions(conn, today)
+    horizon = parse_within(args.within, today) if args.within else None
+    rows = db.due_decisions(conn, today, horizon)
     if args.quiet:
         return 1 if rows else 0
     if not rows:
-        print("Nothing is due for review.")
+        if horizon is None:
+            print("Nothing is due for review.")
+        else:
+            print(f"Nothing is due or coming up by {horizon.isoformat()}.")
         return 0
+    if horizon is not None:
+        print(f"Due or coming up by {horizon.isoformat()}:")
+        print()
     print(_decision_table(rows))
     return 0
 

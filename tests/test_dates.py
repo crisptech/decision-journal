@@ -7,6 +7,7 @@ from journal.dates import (
     parse_review_in,
     parse_review_on,
     parse_since,
+    parse_within,
     resolve_review_date,
 )
 from journal.errors import JournalError
@@ -39,6 +40,23 @@ def test_parse_since_rejects_days_outside_the_range(text):
 def test_parse_since_rejects_a_future_date():
     with pytest.raises(JournalError, match="in the future"):
         parse_since("2027-01-01", TODAY)
+
+
+def test_parse_within_counts_forward_from_today():
+    assert parse_within("7d", TODAY) == date(2026, 12, 31)
+    assert parse_within("1d", TODAY) == date(2026, 12, 25)
+
+
+@pytest.mark.parametrize("text", ["0d", "36501d"])
+def test_parse_within_rejects_days_outside_the_range(text):
+    with pytest.raises(JournalError, match="between 1d and 36500d"):
+        parse_within(text, TODAY)
+
+
+@pytest.mark.parametrize("text", ["later", "", "7", "2026-12-31"])
+def test_parse_within_takes_only_a_day_count(text):
+    with pytest.raises(JournalError, match="--within takes"):
+        parse_within(text, TODAY)
 
 
 def test_review_in_90_days_crosses_the_year_end():

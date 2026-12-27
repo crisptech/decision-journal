@@ -212,6 +212,17 @@ def test_due_returns_open_decisions_whose_review_day_has_arrived(conn):
     assert [d.title for d in due] == ["due last week", "due today"]
 
 
+def test_due_with_a_horizon_includes_decisions_coming_up(conn):
+    _add(conn, title="due today", review_on=TODAY)
+    _add(conn, title="in three days", review_on=TODAY + timedelta(days=3))
+    _add(conn, title="in ten days", review_on=TODAY + timedelta(days=10))
+    _add(conn, title="coming up, graded", review_on=TODAY + timedelta(days=2))
+    db.grade_decision(conn, 4, "right", now=NOW)
+
+    due = db.due_decisions(conn, TODAY, TODAY + timedelta(days=7))
+    assert [d.title for d in due] == ["due today", "in three days"]
+
+
 def test_get_missing_decision_returns_none(conn):
     assert db.get_decision(conn, 7) is None
 

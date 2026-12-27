@@ -46,6 +46,7 @@ The examples use the `journal` command. Without installing, replace `journal` wi
 journal add "Hire Sam for the platform team" --expect "offer accepted within two weeks" --confidence 70
 journal add "Move billing to Stripe" --expect "failed payments drop" --confidence 85 --review-on 2027-06-01
 journal due
+journal due --within 7d
 journal grade 2 partly --note "failed payments fell 40 percent, not 60"
 journal list
 journal show 2
@@ -80,11 +81,13 @@ Changes the words or the review date of a decision. Give at least one option.
 - Editing never changes a grade.
 - `--reasoning ""` clears the reasoning.
 
-### `due [--quiet]`
+### `due [--within WINDOW] [--quiet]`
 
 Lists ungraded decisions whose review date is today or earlier, soonest first. A review date is a reminder, not a lock: you can grade a decision at any time.
 
-`--quiet` prints nothing. It exits with 1 when something is due and 0 when nothing is, so a scheduler can act on it. See [Reminders](#reminders).
+`--within WINDOW` also lists the decisions whose review date falls within the next `WINDOW`, such as `7d` for the next seven days. The table starts with a `Due or coming up by` line that gives the last day of the window. Without `--within`, the output is unchanged.
+
+`--quiet` prints nothing. It exits with 1 when something is due and 0 when nothing is, so a scheduler can act on it. With `--within`, it exits with 1 when something is due or coming up in the window. See [Reminders](#reminders).
 
 ### `grade ID {right,partly,wrong} [--note TEXT]`
 

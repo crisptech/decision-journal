@@ -214,13 +214,14 @@ def list_decisions(conn: sqlite3.Connection, status: str = "all") -> list[Decisi
     return [_to_decision(row) for row in rows]
 
 
-def due_decisions(conn: sqlite3.Connection, today: date) -> list[Decision]:
-    """Ungraded live decisions whose review date is today or earlier, soonest first."""
+def due_decisions(conn: sqlite3.Connection, today: date, horizon: date | None = None) -> list[Decision]:
+    """Ungraded live decisions whose review date is on or before the horizon (today by default), soonest first."""
+    cutoff = horizon or today
     rows = conn.execute(
         f"SELECT {_COLUMNS} FROM decisions "
         "WHERE deleted_at IS NULL AND outcome IS NULL AND review_on <= ? "
         "ORDER BY review_on, id",
-        (today.isoformat(),),
+        (cutoff.isoformat(),),
     ).fetchall()
     return [_to_decision(row) for row in rows]
 

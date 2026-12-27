@@ -49,6 +49,17 @@ def parse_since(text: str, today: date) -> date:
     return since
 
 
+def parse_within(text: str, today: date) -> date:
+    """Turn "7d" into the day 7 days after today, for due --within."""
+    value = text.strip()
+    if not _DAYS.fullmatch(value):
+        raise JournalError(f"--within takes a number of days such as 7d, got {text!r}")
+    days = int(value[:-1])
+    if not 1 <= days <= MAX_REVIEW_DAYS:
+        raise JournalError(f"--within must be between 1d and {MAX_REVIEW_DAYS}d, got {text!r}")
+    return today + timedelta(days=days)
+
+
 def parse_review_on(text: str, today: date) -> date:
     """Parse an ISO date (YYYY-MM-DD) that is today or later."""
     value = text.strip()

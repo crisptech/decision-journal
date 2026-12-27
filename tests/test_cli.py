@@ -452,6 +452,46 @@ def test_due_when_nothing_is_due(capsys):
     assert out.strip() == "Nothing is due for review."
 
 
+def test_due_within_lists_the_due_and_the_upcoming(capsys, conn):
+    db.add_decision(conn, title="due today", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    db.add_decision(
+        conn, title="in three days", prediction="x", confidence=70,
+        review_on=TODAY + timedelta(days=3), now=NOW,
+    )
+    db.add_decision(
+        conn, title="in ten days", prediction="x", confidence=70,
+        review_on=TODAY + timedelta(days=10), now=NOW,
+    )
+    code, out, err = run(capsys, "due", "--within", "7d")
+    assert code == 0
+    assert err == ""
+    assert "Due or coming up by 2026-12-31:" in out
+    assert "due today" in out
+    assert "in three days" in out
+    assert "in ten days" not in out
+
+
+def test_due_within_quiet_exits_1_when_something_is_coming(capsys, conn):
+    db.add_decision(
+        conn, title="in three days", prediction="x", confidence=70,
+        review_on=TODAY + timedelta(days=3), now=NOW,
+    )
+    code, out, _ = run(capsys, "due", "--within", "7d", "--quiet")
+    assert code == 1
+    assert out == ""
+    code, out, _ = run(capsys, "due", "--quiet")
+    assert code == 0
+    assert out == ""
+
+
+@pytest.mark.parametrize(("text", "message"), [("0d", "between 1d and 36500d"), ("later", "--within takes")])
+def test_due_within_refuses_a_bad_window(capsys, conn, text, message):
+    code, out, err = run(capsys, "due", "--within", text)
+    assert code == 1
+    assert out == ""
+    assert message in err
+
+
 def test_stats_below_the_gate_shows_the_message_only(capsys, conn):
     seed(conn, [(70, "right")] * 9)
     code, out, _ = run(capsys, "stats")
