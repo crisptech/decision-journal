@@ -59,7 +59,7 @@ journal stats --since 90d
 
 Decision ids are shown by `list`, `find` and `due`. Run `journal COMMAND --help` for one command's options. Running `journal` alone prints a short summary.
 
-### `add TITLE --expect TEXT --confidence N`
+### `add TITLE --expect TEXT --confidence N [--tag TEXT]`
 
 Records a decision.
 
@@ -69,18 +69,20 @@ Records a decision.
 - `--reasoning TEXT` is why you decided this. Optional.
 - `--review-in DAYS` sets the review date as that many days from today, written like `90d`. Default: `90d`.
 - `--review-on YYYY-MM-DD` sets the review date to a calendar date. Today or later.
+- `--tag TEXT` puts the decision under a tag. Repeat it for more tags, such as `--tag client --tag hiring`. A tag ignores case and the spaces at its ends, and each decision keeps a tag once.
 
 `--review-in` and `--review-on` cannot be used together.
 
 Each `add` prints the grading command for the decision's review date. The first decision you record also prints the path of the journal file.
 
-### `edit ID [--title TEXT] [--expect TEXT] [--reasoning TEXT] [--review-in DAYS | --review-on YYYY-MM-DD]`
+### `edit ID [--title TEXT] [--expect TEXT] [--reasoning TEXT] [--review-in DAYS | --review-on YYYY-MM-DD] [--tag TEXT | --clear-tags]`
 
 Changes the words or the review date of a decision. Give at least one option.
 
 - The confidence cannot be changed. It is the forecast that gets scored, so it stays as you first wrote it.
 - Editing never changes a grade.
 - `--reasoning ""` clears the reasoning.
+- `--tag TEXT` replaces every tag the decision has with the ones you give. Repeat it for more. The old tags are removed, not kept. `--clear-tags` removes every tag, and it cannot be combined with `--tag`.
 
 ### `due [--within WINDOW] [--quiet | --json]`
 
@@ -98,14 +100,16 @@ Records how a decision turned out. `right` is a full hit, `partly` is half a hit
 
 Grading a decision again changes its grade. Every grade is kept, and `show` lists them in order. Stats use the latest grade, so changing a grade changes the calibration numbers.
 
-### `list [--open | --graded | --deleted] [--since WINDOW] [--until WINDOW] [--json] [--limit N]`
+### `list [--open | --graded | --deleted] [--since WINDOW] [--until WINDOW] [--tag TEXT] [--json] [--limit N]`
 
 Lists decisions, oldest first, as a table. `--open` shows only ungraded decisions and `--graded` shows only graded ones. `--deleted` shows only the decisions hidden with `delete`, so you can find the id to pass to `restore`. `--json` prints an array with every field:
-`id`, `title`, `reasoning`, `prediction`, `confidence`, `created_at`, `review_on`, `outcome`, `outcome_note`, `graded_at`.
+`id`, `title`, `reasoning`, `prediction`, `confidence`, `created_at`, `review_on`, `outcome`, `outcome_note`, `graded_at`, `tags`. `tags` is a list of the decision's tags, empty when it has none.
 
 `--since WINDOW` keeps only the decisions created in that window, such as `--since 30d` for the last 30 days or `--since 2026-09-01` for a start date. The window uses UTC dates, as `stats --since` does, and it works with the other options.
 
 `--until WINDOW` keeps only the decisions created up to that day, in the same forms as `--since`. Use both for a range: `--since 2026-09-01 --until 2026-09-30` shows September. `--since` cannot be later than `--until`.
+
+`--tag TEXT` keeps only the decisions with that tag, ignoring case. It works with the other options. When no decision has the tag, `list` says so.
 
 `--limit N` shows only the N most recent decisions, and a note says how many were left out. Titles longer than 40 characters are cut short with `...` in the table. `show` and `--json` always give the full title.
 
@@ -121,7 +125,7 @@ If nothing matches, `find` says so on stderr and exits with 1.
 
 Prints one decision in full, including its reasoning, its grade note and every grade it has had.
 
-`--json` prints the decision as one object with the fields `list --json` prints, plus `grade_history`: every grade in order, each with `outcome`, `outcome_note` and `graded_at`.
+`--json` prints the decision as one object with the fields `list --json` prints, plus `grade_history`: every grade in order, each with `outcome`, `outcome_note` and `graded_at`. The text output has a `Tags` line.
 
 ### `delete ID`
 
@@ -137,7 +141,7 @@ Brings a deleted decision back. Its grades and grade history come back with it, 
 
 ### `export [--open | --graded] [--out FILE] [--force]`
 
-Writes live decisions as CSV, with every field and the latest grade. `--open` writes only the ungraded decisions and `--graded` only the graded ones, as `list` does. Without `--out` it prints to the screen. With `--out`, the command refuses to overwrite a file that already exists unless you pass `--force`.
+Writes live decisions as CSV, with every field, the latest grade and a `tags` column at the end. A decision's tags are separated by `; `. `--open` writes only the ungraded decisions and `--graded` only the graded ones, as `list` does. Without `--out` it prints to the screen. With `--out`, the command refuses to overwrite a file that already exists unless you pass `--force`.
 
 ```powershell
 journal export --out decisions.csv
@@ -206,9 +210,9 @@ $env:DECISION_JOURNAL_DIR = "$env:TEMP\journal-trial"
 journal add "Trial decision" --expect "it works" --confidence 60
 ```
 
-The file records its schema version in SQLite's `user_version` (currently 2). A file written by a newer version of the tool is refused rather than changed. To back up, copy `journal.db` while no command is running.
+The file records its schema version in SQLite's `user_version` (currently 3). A file written by a newer version of the tool is refused rather than changed. To back up, copy `journal.db` while no command is running.
 
-**Upgrading.** The first time this version opens a version 1 file (one written by 0.1.0), it upgrades the file in place and keeps every existing grade in the grade history. Version 0.1.0 cannot open the upgraded file. Copy `journal.db` first if you might go back to 0.1.0.
+**Upgrading.** The first time this version opens a version 1 file (written by 0.1.0) or a version 2 file (written by 0.2.0 through 0.6.0), it upgrades the file in place and keeps every decision, grade and grade note. Versions before this one cannot open the upgraded file, so copy `journal.db` first if you might go back.
 
 ## How calibration is scored
 

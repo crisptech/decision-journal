@@ -81,6 +81,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="percent chance you are right, from 50 to 99",
     )
     add.add_argument("--reasoning", metavar="TEXT", help="why you decided this (optional)")
+    add.add_argument(
+        "--tag", action="append", metavar="TEXT", help="a tag for the decision; repeat for more"
+    )
     when = add.add_mutually_exclusive_group()
     when.add_argument(
         "--review-in",
@@ -100,6 +103,11 @@ def build_parser() -> argparse.ArgumentParser:
     edit_when = edit.add_mutually_exclusive_group()
     edit_when.add_argument("--review-in", metavar="DAYS", help="review this many days from today")
     edit_when.add_argument("--review-on", metavar="YYYY-MM-DD", help="new review date")
+    edit_tags = edit.add_mutually_exclusive_group()
+    edit_tags.add_argument(
+        "--tag", action="append", metavar="TEXT", help="replace the tags with these; repeat for more"
+    )
+    edit_tags.add_argument("--clear-tags", action="store_true", help="remove every tag")
     edit.set_defaults(handler=cmd_edit)
 
     due = commands.add_parser("due", help="show ungraded decisions whose review date has arrived")
@@ -146,6 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="WINDOW",
         help="only decisions created up to WINDOW (UTC date), such as 7d or 2026-09-30",
     )
+    listing.add_argument("--tag", metavar="TEXT", help="only decisions with this tag, ignoring case")
     listing.set_defaults(handler=cmd_list)
 
     finder = commands.add_parser(
@@ -237,6 +246,7 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> 
         confidence=args.confidence,
         review_on=review,
         reasoning=args.reasoning,
+        tags=args.tag or (),
     )
     decision = db.get_decision(conn, decision_id)
     assert decision is not None
@@ -252,14 +262,26 @@ def cmd_edit(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
     review = None
     if args.review_in is not None or args.review_on is not None:
         review = resolve_review_date(args.review_in, args.review_on, today)
-    decision = db.edit_decision(
-        conn,
-        args.id,
-        title=args.title,
-        prediction=args.expect,
-        reasoning=args.reasoning,
-        review_on=review,
-    )
+    # Check the tags before any change, so a bad tag leaves the words as they were.
+    tags = None
+    if args.clear_tags:
+        tags = []
+    elif args.tag is not None:
+        tags = db.normalize_tags(args.tag)
+    words_changed = any(value is not None for value in (args.title, args.expect, args.reasoning, review))
+    if words_changed or tags is None:
+        decision = db.edit_decision(
+            conn,
+            args.id,
+            title=args.title,
+            prediction=args.expect,
+            reasoning=args.reasoning,
+            review_on=review,
+        )
+    if tags is not None:
+        db.set_tags(conn, args.id, tags)
+        decision = db.get_decision(conn, args.id)
+        assert decision is not None
     print(f"Updated decision {decision.id}: {decision.title}")
     print(f"Expected: {decision.prediction}. Review on {decision.review_on}.")
     return 0
@@ -271,7 +293,8 @@ def cmd_due(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> 
     if args.quiet:
         return 1 if rows else 0
     if args.json:
-        print(json.dumps([dataclasses.asdict(row) for row in rows], indent=2))
+        tags_map = db.tags_by_id(conn)
+        print(json.dumps([_decision_json(row, tags_map.get(row.id, ())) for row in rows], indent=2))
         return 0
     if not rows:
         if horizon is None:
@@ -304,7 +327,8 @@ def cmd_list(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
     status = "open" if args.open else "graded" if args.graded else "all"
     if args.deleted:
         status = "deleted"
-    rows = db.list_decisions(conn, status)
+    tag = db.normalize_tag(args.tag) if args.tag is not None else None
+    rows = db.list_decisions(conn, status, tag=tag)
     since = parse_since(args.since, today) if args.since else None
     until = parse_since(args.until, today, flag="--until") if args.until else None
     if since is not None and until is not None and since > until:
@@ -323,10 +347,13 @@ def cmd_list(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
             file=sys.stderr,
         )
     if args.json:
-        print(json.dumps([dataclasses.asdict(row) for row in shown], indent=2))
+        tags_map = db.tags_by_id(conn)
+        print(json.dumps([_decision_json(row, tags_map.get(row.id, ())) for row in shown], indent=2))
         return 0
     if not rows:
-        if since is not None or until is not None:
+        if tag is not None:
+            print(f'No decisions tagged "{tag}".')
+        elif since is not None or until is not None:
             print(_no_created_message(since, until))
         else:
             print(_empty_list_message(status))
@@ -341,7 +368,8 @@ def cmd_find(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
         print(f'No decisions match "{args.text.strip()}".', file=sys.stderr)
         return 1
     if args.json:
-        print(json.dumps([dataclasses.asdict(row) for row in rows], indent=2))
+        tags_map = db.tags_by_id(conn)
+        print(json.dumps([_decision_json(row, tags_map.get(row.id, ())) for row in rows], indent=2))
         return 0
     print(_decision_table(rows))
     return 0
@@ -370,7 +398,7 @@ def cmd_show(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
     if decision is None:
         raise db.missing_decision(args.id)
     if args.json:
-        body = dataclasses.asdict(decision)
+        body = _decision_json(decision, db.tags_of(conn, decision.id))
         body["grade_history"] = [
             dataclasses.asdict(event) for event in db.grade_history(conn, decision.id)
         ]
@@ -386,6 +414,7 @@ def cmd_show(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
         ("Outcome", decision.outcome or "not graded yet"),
         ("Graded at", decision.graded_at or "-"),
         ("Note", decision.outcome_note or "-"),
+        ("Tags", ", ".join(db.tags_of(conn, decision.id)) or "-"),
     ]
     width = max(len(label) for label, _ in fields)
     print(f"Decision {decision.id}")
@@ -418,14 +447,15 @@ def cmd_restore(conn: sqlite3.Connection, args: argparse.Namespace, today: date)
 def cmd_export(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
     status = "open" if args.open else "graded" if args.graded else "all"
     rows = db.list_decisions(conn, status)
+    tags_map = db.tags_by_id(conn)
     if args.out is None:
-        _write_csv(sys.stdout, rows)
+        _write_csv(sys.stdout, rows, tags_map)
         return 0
     path = Path(args.out)
     if path.exists() and not args.force:
         raise JournalError(f"{path} already exists; use --force to overwrite it")
     with path.open("w", newline="", encoding="utf-8") as handle:
-        _write_csv(handle, rows)
+        _write_csv(handle, rows, tags_map)
     noun = "decision" if len(rows) == 1 else "decisions"
     print(f"Exported {len(rows)} {noun} to {path}")
     return 0
@@ -472,15 +502,19 @@ def cmd_stats(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -
     return 0
 
 
-def _write_csv(stream: TextIO, rows: list[db.Decision]) -> None:
+def _write_csv(stream: TextIO, rows: list[db.Decision], tags: dict[int, tuple[str, ...]]) -> None:
     fieldnames = [field.name for field in dataclasses.fields(db.Decision)]
     writer = csv.writer(stream, lineterminator="\n")
-    writer.writerow(fieldnames)
+    writer.writerow([*fieldnames, "tags"])
     for row in rows:
         values = dataclasses.asdict(row)
-        writer.writerow(
-            ["" if values[name] is None else _csv_safe(values[name]) for name in fieldnames]
-        )
+        cells = ["" if values[name] is None else _csv_safe(values[name]) for name in fieldnames]
+        cells.append(_csv_safe("; ".join(tags.get(row.id, ()))))
+        writer.writerow(cells)
+
+
+def _decision_json(row: db.Decision, tags: tuple[str, ...]) -> dict[str, Any]:
+    return {**dataclasses.asdict(row), "tags": list(tags)}
 
 
 def _csv_safe(value: object) -> object:

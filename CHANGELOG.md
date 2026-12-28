@@ -3,6 +3,9 @@
 - `journal due --json` and `journal show ID --json` print JSON, in the same shape as `list --json`. `show --json` also includes every grade the decision has had. `due --json` cannot be combined with `--quiet`.
 - `journal find TEXT` also searches the grade notes, so a note written on an earlier grade can be found too.
 - `journal list --until WINDOW` shows only the decisions created up to WINDOW, such as `--until 7d` or `--until 2026-09-30`. Use it with `--since` to see a range, such as one month.
+- `journal add --tag TEXT` and `journal edit ID --tag TEXT` put tags on a decision. Repeat `--tag` for more. `edit --tag` replaces the old tags, and `edit --clear-tags` removes them all. A tag ignores case and the spaces at its ends, and each decision keeps a tag once.
+- `journal list --tag TEXT` shows only the decisions with that tag. `show` has a `Tags` line, `export` adds a `tags` column at the end, and `--json` output from `list`, `find`, `due` and `show` includes a `tags` list.
+- The journal file moves to schema version 3 the first time this version opens it, so it can hold tags. Decisions and grades are kept. Versions before this one cannot open the upgraded file.
 
 ## 0.6.0 (2026-12-27)
 

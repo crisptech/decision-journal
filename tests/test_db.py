@@ -28,7 +28,7 @@ def test_connect_creates_folder_and_schema(tmp_path):
     conn = db.connect(target)
     try:
         assert target.exists()
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
         columns = [row[1] for row in conn.execute("PRAGMA table_info(decisions)")]
         assert columns == [
             "id",
@@ -274,7 +274,7 @@ def test_get_missing_decision_returns_none(conn):
 def test_newer_schema_is_refused(tmp_path):
     path = tmp_path / "journal.db"
     raw = sqlite3.connect(path)
-    raw.execute("PRAGMA user_version = 3")
+    raw.execute("PRAGMA user_version = 4")
     raw.commit()
     raw.close()
     with pytest.raises(JournalError, match="newer version"):
@@ -296,7 +296,7 @@ def test_reopening_keeps_data(tmp_path):
     second = db.connect(path)
     try:
         assert db.get_decision(second, 1).title == "Hire Sam"
-        assert second.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert second.execute("PRAGMA user_version").fetchone()[0] == 3
     finally:
         second.close()
 
@@ -349,7 +349,7 @@ def test_v1_journal_is_upgraded_in_place_and_keeps_its_grades(tmp_path):
     _write_v1_journal(path)
     conn = db.connect(path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
         assert [(d.title, d.outcome, d.outcome_note) for d in db.list_decisions(conn)] == [
             ("graded one", "right", "on time"),
             ("still open", None, None),
@@ -375,6 +375,131 @@ def test_reopening_an_upgraded_journal_does_not_copy_history_twice(tmp_path):
         assert conn.execute("SELECT COUNT(*) FROM grade_history").fetchone()[0] == 2
     finally:
         conn.close()
+
+
+# The decisions and grade_history tables exactly as version 0.6.0 (schema 2) wrote them.
+V2_DECISIONS_DDL = """
+CREATE TABLE IF NOT EXISTS decisions (
+    id           INTEGER PRIMARY KEY,
+    title        TEXT NOT NULL,
+    reasoning    TEXT,
+    prediction   TEXT NOT NULL,
+    confidence   INTEGER NOT NULL CHECK (confidence BETWEEN 50 AND 99),
+    created_at   TEXT NOT NULL,
+    review_on    TEXT NOT NULL,
+    outcome      TEXT CHECK (outcome IN ('right', 'partly', 'wrong')),
+    outcome_note TEXT,
+    graded_at    TEXT,
+    deleted_at   TEXT,
+    CHECK ((outcome IS NULL) = (graded_at IS NULL))
+)
+"""
+
+V2_HISTORY_DDL = """
+CREATE TABLE IF NOT EXISTS grade_history (
+    id           INTEGER PRIMARY KEY,
+    decision_id  INTEGER NOT NULL REFERENCES decisions(id),
+    outcome      TEXT NOT NULL CHECK (outcome IN ('right', 'partly', 'wrong')),
+    outcome_note TEXT,
+    graded_at    TEXT NOT NULL
+)
+"""
+
+
+def _write_v2_journal(path):
+    raw = sqlite3.connect(path)
+    raw.execute(V2_DECISIONS_DDL)
+    raw.execute(V2_HISTORY_DDL)
+    raw.execute(
+        "INSERT INTO decisions (title, reasoning, prediction, confidence, created_at, review_on, "
+        "outcome, outcome_note, graded_at) VALUES "
+        "('Hire Sam', NULL, 'offer accepted', 70, '2026-12-01T09:00:00+00:00', '2026-12-20', "
+        "'right', 'signed', '2026-12-21T09:00:00+00:00')"
+    )
+    raw.execute(
+        "INSERT INTO grade_history (decision_id, outcome, outcome_note, graded_at) VALUES "
+        "(1, 'right', 'signed', '2026-12-21T09:00:00+00:00')"
+    )
+    raw.execute("PRAGMA user_version = 2")
+    raw.commit()
+    raw.close()
+
+
+def test_v2_journal_is_upgraded_in_place_and_takes_tags(tmp_path):
+    path = tmp_path / "journal.db"
+    _write_v2_journal(path)
+    conn = db.connect(path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        decision = db.get_decision(conn, 1)
+        assert (decision.title, decision.outcome) == ("Hire Sam", "right")
+        assert [event.outcome for event in db.grade_history(conn, 1)] == ["right"]
+        db.set_tags(conn, 1, ["client"])
+        assert db.tags_by_id(conn) == {1: ("client",)}
+    finally:
+        conn.close()
+
+
+def test_a_new_journal_has_the_tags_table(tmp_path):
+    conn = db.connect(tmp_path / "journal.db")
+    try:
+        assert [row[1] for row in conn.execute("PRAGMA table_info(decision_tags)")] == [
+            "decision_id",
+            "tag",
+        ]
+    finally:
+        conn.close()
+
+
+def test_tags_are_trimmed_case_folded_and_kept_once(conn):
+    decision_id = _add(conn, tags=["  Client ", "client", "Hiring"])
+    assert db.tags_by_id(conn)[decision_id] == ("client", "hiring")
+
+
+@pytest.mark.parametrize("tag", ["", "   ", "x" * 41])
+def test_a_bad_tag_is_refused_and_records_nothing(conn, tag):
+    with pytest.raises(JournalError, match="tag"):
+        _add(conn, tags=[tag])
+    assert db.list_decisions(conn) == []
+
+
+def test_a_tag_of_40_characters_is_allowed(conn):
+    decision_id = _add(conn, tags=["x" * 40])
+    assert db.tags_by_id(conn)[decision_id] == ("x" * 40,)
+
+
+def test_set_tags_replaces_the_whole_set_and_an_empty_list_clears_it(conn):
+    decision_id = _add(conn, tags=["client"])
+    db.set_tags(conn, decision_id, ["ops", "Vendor"])
+    assert db.tags_by_id(conn)[decision_id] == ("ops", "vendor")
+    db.set_tags(conn, decision_id, [])
+    assert decision_id not in db.tags_by_id(conn)
+
+
+def test_set_tags_refuses_a_deleted_or_missing_decision(conn):
+    decision_id = _add(conn)
+    db.delete_decision(conn, decision_id, now=NOW)
+    with pytest.raises(JournalError, match="no decision with id"):
+        db.set_tags(conn, decision_id, ["client"])
+    with pytest.raises(JournalError, match="no decision with id"):
+        db.set_tags(conn, 99, ["client"])
+
+
+def test_tags_stay_through_delete_and_restore(conn):
+    decision_id = _add(conn, tags=["client"])
+    db.delete_decision(conn, decision_id, now=NOW)
+    assert db.tags_by_id(conn)[decision_id] == ("client",)
+    db.restore_decision(conn, decision_id)
+    assert db.tags_by_id(conn)[decision_id] == ("client",)
+
+
+def test_list_by_tag_ignores_case_and_leaves_out_deleted(conn):
+    _add(conn, title="Hire Sam", tags=["client"])
+    deleted = _add(conn, title="Hire Pat", tags=["Client"])
+    _add(conn, title="Move office", tags=["ops"])
+    db.delete_decision(conn, deleted, now=NOW)
+    assert [d.title for d in db.list_decisions(conn, "all", tag="CLIENT")] == ["Hire Sam"]
+    assert [d.title for d in db.list_decisions(conn, "all", tag="ops")] == ["Move office"]
 
 
 def test_failed_upgrade_leaves_the_file_at_version_1(tmp_path):

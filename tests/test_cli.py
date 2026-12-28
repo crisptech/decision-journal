@@ -322,6 +322,88 @@ def test_edit_refuses_confidence_and_an_empty_change(capsys, conn):
     assert db.get_decision(conn, 1).confidence == 70
 
 
+def test_add_with_tags_shows_them_in_show_and_show_json(capsys, conn):
+    code, _, err = run(
+        capsys, "add", "Hire Sam", "--expect", "offer accepted", "--confidence", "70",
+        "--tag", "Client", "--tag", "hiring",
+    )
+    assert code == 0 and err == ""
+    _, shown, _ = run(capsys, "show", "1")
+    assert "Tags" in shown and "client, hiring" in shown
+    _, js, _ = run(capsys, "show", "1", "--json")
+    assert json.loads(js)["tags"] == ["client", "hiring"]
+
+
+def test_add_refuses_a_blank_tag_and_records_nothing(capsys, conn):
+    code, out, err = run(
+        capsys, "add", "Hire Sam", "--expect", "offer accepted", "--confidence", "70", "--tag", "  "
+    )
+    assert code == 1
+    assert out == ""
+    assert "tag cannot be empty" in err
+    assert db.list_decisions(conn) == []
+
+
+def test_edit_tag_replaces_the_set_and_clear_tags_removes_it(capsys, conn):
+    run(capsys, "add", "Hire Sam", "--expect", "offer accepted", "--confidence", "70", "--tag", "client")
+    code, _, err = run(capsys, "edit", "1", "--tag", "ops", "--tag", "vendor")
+    assert code == 0 and err == ""
+    _, js, _ = run(capsys, "show", "1", "--json")
+    assert json.loads(js)["tags"] == ["ops", "vendor"]
+    code, _, _ = run(capsys, "edit", "1", "--clear-tags")
+    assert code == 0
+    _, js, _ = run(capsys, "show", "1", "--json")
+    assert json.loads(js)["tags"] == []
+    assert db.get_decision(conn, 1).title == "Hire Sam"
+
+
+def test_clear_tags_and_tag_together_are_refused(capsys, conn):
+    run(capsys, "add", "Hire Sam", "--expect", "offer accepted", "--confidence", "70")
+    code, out, err = run(capsys, "edit", "1", "--clear-tags", "--tag", "ops")
+    assert code == 2 and out == ""
+    assert "not allowed with argument" in err
+
+
+def test_edit_refuses_a_bad_tag_before_changing_any_words(capsys, conn):
+    run(capsys, "add", "Hire Sam", "--expect", "offer accepted", "--confidence", "70")
+    code, _, err = run(capsys, "edit", "1", "--title", "Hire Pat", "--tag", "  ")
+    assert code == 1
+    assert "tag cannot be empty" in err
+    assert db.get_decision(conn, 1).title == "Hire Sam"
+
+
+def test_list_tag_filters_and_combines_with_the_state(capsys, conn):
+    db.add_decision(conn, title="Hire Sam", prediction="x", confidence=70, review_on=TODAY, tags=["client"], now=NOW)
+    graded = db.add_decision(conn, title="Hire Pat", prediction="x", confidence=70, review_on=TODAY, tags=["Client"], now=NOW)
+    db.grade_decision(conn, graded, "right", now=NOW)
+    db.add_decision(conn, title="Move office", prediction="x", confidence=70, review_on=TODAY, tags=["ops"], now=NOW)
+    code, out, err = run(capsys, "list", "--tag", "CLIENT")
+    assert code == 0 and err == ""
+    assert "Hire Sam" in out and "Hire Pat" in out and "Move office" not in out
+    _, only_graded, _ = run(capsys, "list", "--tag", "client", "--graded")
+    assert "Hire Pat" in only_graded and "Hire Sam" not in only_graded
+
+
+def test_list_tag_with_nothing_tagged_says_so(capsys, conn):
+    seed(conn, [(70, "right")])
+    code, out, _ = run(capsys, "list", "--tag", "ops")
+    assert code == 0
+    assert out.strip() == 'No decisions tagged "ops".'
+
+
+def test_list_tag_refuses_a_blank_tag(capsys, conn):
+    code, out, err = run(capsys, "list", "--tag", "  ")
+    assert code == 1 and out == ""
+    assert "tag cannot be empty" in err
+
+
+def test_list_json_has_a_tags_array_on_every_decision(capsys, conn):
+    db.add_decision(conn, title="Hire Sam", prediction="x", confidence=70, review_on=TODAY, tags=["client"], now=NOW)
+    db.add_decision(conn, title="Move office", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    _, js, _ = run(capsys, "list", "--json")
+    assert [row["tags"] for row in json.loads(js)] == [["client"], []]
+
+
 def test_export_writes_every_field_as_csv(capsys, conn):
     run(capsys, "add", "Hire Sam", "--expect", "offer, accepted", "--confidence", "70", "--reasoning", 'said "yes"')
     code, out, err = run(capsys, "export")
@@ -339,9 +421,21 @@ def test_export_writes_every_field_as_csv(capsys, conn):
         "outcome",
         "outcome_note",
         "graded_at",
+        "tags",
     ]
     assert rows[1][:5] == ["1", "Hire Sam", 'said "yes"', "offer, accepted", "70"]
-    assert rows[1][7:] == ["", "", ""]
+    assert rows[1][7:] == ["", "", "", ""]
+
+
+def test_export_has_a_tags_column_at_the_end_and_guards_formulas(capsys, conn):
+    db.add_decision(conn, title="Hire Sam", prediction="x", confidence=70, review_on=TODAY, tags=["client", "hiring"], now=NOW)
+    db.add_decision(conn, title="Move office", prediction="x", confidence=70, review_on=TODAY, tags=["=cmd"], now=NOW)
+    db.add_decision(conn, title="Plain", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    code, out, _ = run(capsys, "export")
+    assert code == 0
+    rows = list(csv.reader(io.StringIO(out)))
+    assert rows[0][-1] == "tags"
+    assert [row[-1] for row in rows[1:]] == ["client; hiring", "'=cmd", ""]
 
 
 def test_export_open_writes_only_ungraded_decisions(capsys, conn):
@@ -430,6 +524,7 @@ def test_list_json_is_an_array_of_decisions(capsys, conn):
         "outcome",
         "outcome_note",
         "graded_at",
+        "tags",
     }
 
 

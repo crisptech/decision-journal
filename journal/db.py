@@ -1,9 +1,10 @@
-"""SQLite storage. Schema version 2: ``decisions`` plus an append-only ``grade_history``."""
+"""SQLite storage. Schema version 3: ``decisions``, an append-only ``grade_history`` and ``decision_tags``."""
 
 from __future__ import annotations
 
 import os
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -12,7 +13,8 @@ from .errors import JournalError
 
 ENV_VAR = "DECISION_JOURNAL_DIR"
 DB_FILENAME = "journal.db"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+MAX_TAG_LENGTH = 40
 MIN_CONFIDENCE = 50
 MAX_CONFIDENCE = 99
 OUTCOMES = ("right", "partly", "wrong")
@@ -42,6 +44,14 @@ CREATE TABLE IF NOT EXISTS grade_history (
     outcome      TEXT NOT NULL CHECK (outcome IN ('right', 'partly', 'wrong')),
     outcome_note TEXT,
     graded_at    TEXT NOT NULL
+)
+"""
+
+_TAGS_DDL = """
+CREATE TABLE IF NOT EXISTS decision_tags (
+    decision_id  INTEGER NOT NULL REFERENCES decisions(id),
+    tag          TEXT NOT NULL,
+    PRIMARY KEY (decision_id, tag)
 )
 """
 
@@ -128,8 +138,12 @@ def _ensure_schema(conn: sqlite3.Connection, target: Path) -> None:
         if version == 0:
             conn.execute(_DECISIONS_DDL)
             conn.execute(_HISTORY_DDL)
+            conn.execute(_TAGS_DDL)
         elif version == 1:
             _migrate_v1_to_v2(conn)
+            _migrate_v2_to_v3(conn)
+        elif version == 2:
+            _migrate_v2_to_v3(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     except BaseException:
         conn.rollback()
@@ -146,6 +160,11 @@ def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
         "SELECT id, outcome, outcome_note, graded_at FROM decisions "
         "WHERE outcome IS NOT NULL ORDER BY id"
     )
+
+
+def _migrate_v2_to_v3(conn: sqlite3.Connection) -> None:
+    """Add the tags table. Decisions and grades are not touched."""
+    conn.execute(_TAGS_DDL)
 
 
 def check_confidence(value: int) -> int:
@@ -166,11 +185,13 @@ def add_decision(
     confidence: int,
     review_on: date,
     reasoning: str | None = None,
+    tags: Iterable[str] = (),
     now: datetime | None = None,
 ) -> int:
     title = _single_line(title, "title")
     prediction = _single_line(prediction, "--expect")
     check_confidence(confidence)
+    tag_list = normalize_tags(tags)
     with conn:
         cursor = conn.execute(
             "INSERT INTO decisions "
@@ -185,7 +206,9 @@ def add_decision(
                 review_on.isoformat(),
             ),
         )
-    return int(cursor.lastrowid)
+        decision_id = int(cursor.lastrowid)
+        _write_tags(conn, decision_id, tag_list)
+    return decision_id
 
 
 def get_decision(conn: sqlite3.Connection, decision_id: int) -> Decision | None:
@@ -197,10 +220,11 @@ def get_decision(conn: sqlite3.Connection, decision_id: int) -> Decision | None:
     return _to_decision(row) if row is not None else None
 
 
-def list_decisions(conn: sqlite3.Connection, status: str = "all") -> list[Decision]:
+def list_decisions(conn: sqlite3.Connection, status: str = "all", tag: str | None = None) -> list[Decision]:
     """Decisions, oldest first. ``status`` is "all", "open", "graded" or "deleted".
 
     "all", "open" and "graded" leave out deleted decisions. "deleted" lists only them.
+    ``tag``, if given, keeps only the decisions with that tag, ignoring case.
     """
     where = {
         "all": "WHERE deleted_at IS NULL",
@@ -210,8 +234,69 @@ def list_decisions(conn: sqlite3.Connection, status: str = "all") -> list[Decisi
     }
     if status not in where:
         raise ValueError(f"unknown status {status!r}")
-    rows = conn.execute(f"SELECT {_COLUMNS} FROM decisions {where[status]} ORDER BY id").fetchall()
+    clause = where[status]
+    params: tuple[str, ...] = ()
+    if tag is not None:
+        clause += " AND id IN (SELECT decision_id FROM decision_tags WHERE tag = ?)"
+        params = (normalize_tag(tag),)
+    rows = conn.execute(f"SELECT {_COLUMNS} FROM decisions {clause} ORDER BY id", params).fetchall()
     return [_to_decision(row) for row in rows]
+
+
+def normalize_tag(text: str) -> str:
+    """A tag as it is stored: spaces collapsed, trimmed and case-folded, at most MAX_TAG_LENGTH characters."""
+    tag = _single_line(text, "tag").casefold()
+    if len(tag) > MAX_TAG_LENGTH:
+        raise JournalError(f"tag must be {MAX_TAG_LENGTH} characters or fewer, got {len(tag)}")
+    return tag
+
+
+def normalize_tags(tags: Iterable[str] | None) -> list[str]:
+    """Normalized tags with repeats removed, in the order given."""
+    result: list[str] = []
+    for text in tags or ():
+        tag = normalize_tag(text)
+        if tag not in result:
+            result.append(tag)
+    return result
+
+
+def set_tags(conn: sqlite3.Connection, decision_id: int, tags: Iterable[str]) -> None:
+    """Replace a live decision's tags with ``tags``. An empty list removes them all."""
+    tag_list = normalize_tags(tags)
+    with conn:
+        found = conn.execute(
+            "SELECT 1 FROM decisions WHERE id = ? AND deleted_at IS NULL", (decision_id,)
+        ).fetchone()
+        if found is None:
+            raise missing_decision(decision_id)
+        conn.execute("DELETE FROM decision_tags WHERE decision_id = ?", (decision_id,))
+        _write_tags(conn, decision_id, tag_list)
+
+
+def tags_of(conn: sqlite3.Connection, decision_id: int) -> tuple[str, ...]:
+    """One decision's tags, sorted. Deleted decisions keep theirs."""
+    rows = conn.execute(
+        "SELECT tag FROM decision_tags WHERE decision_id = ? ORDER BY tag", (decision_id,)
+    ).fetchall()
+    return tuple(row[0] for row in rows)
+
+
+def tags_by_id(conn: sqlite3.Connection) -> dict[int, tuple[str, ...]]:
+    """Every decision's tags, sorted, keyed by decision id. Decisions without tags are left out."""
+    found: dict[int, list[str]] = {}
+    for decision_id, tag in conn.execute(
+        "SELECT decision_id, tag FROM decision_tags ORDER BY decision_id, tag"
+    ):
+        found.setdefault(decision_id, []).append(tag)
+    return {decision_id: tuple(tags) for decision_id, tags in found.items()}
+
+
+def _write_tags(conn: sqlite3.Connection, decision_id: int, tags: list[str]) -> None:
+    conn.executemany(
+        "INSERT INTO decision_tags (decision_id, tag) VALUES (?, ?)",
+        [(decision_id, tag) for tag in tags],
+    )
 
 
 def search_decisions(conn: sqlite3.Connection, text: str) -> list[Decision]:
@@ -309,7 +394,9 @@ def edit_decision(
     if review_on is not None:
         changes["review_on"] = review_on.isoformat()
     if not changes:
-        raise JournalError("nothing to change: give --title, --expect, --reasoning or a review date")
+        raise JournalError(
+            "nothing to change: give --title, --expect, --reasoning, --tag, --clear-tags or a review date"
+        )
     # Column names come from the fixed keys above, never from user input.
     assignments = ", ".join(f"{column} = ?" for column in changes)
     with conn:
