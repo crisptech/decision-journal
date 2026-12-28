@@ -134,6 +134,11 @@ def build_parser() -> argparse.ArgumentParser:
     listing.add_argument(
         "--limit", type=_limit_arg, metavar="N", help="show only the N most recent decisions"
     )
+    listing.add_argument(
+        "--since",
+        metavar="WINDOW",
+        help="only decisions created since WINDOW (UTC date), such as 30d or 2026-09-01",
+    )
     listing.set_defaults(handler=cmd_list)
 
     finder = commands.add_parser(
@@ -162,6 +167,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--out", metavar="PATH", help="file to write; prints to the screen if omitted"
     )
     export.add_argument("--force", action="store_true", help="overwrite the file if it exists")
+    export_state = export.add_mutually_exclusive_group()
+    export_state.add_argument("--open", action="store_true", help="only decisions not yet graded")
+    export_state.add_argument("--graded", action="store_true", help="only graded decisions")
     export.set_defaults(handler=cmd_export)
 
     stat = commands.add_parser("stats", help="calibration: stated confidence against outcomes")
@@ -286,6 +294,9 @@ def cmd_list(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
     if args.deleted:
         status = "deleted"
     rows = db.list_decisions(conn, status)
+    since = parse_since(args.since, today) if args.since else None
+    if since is not None:
+        rows = [row for row in rows if _created_on(row) >= since]
     shown = rows if args.limit is None else rows[-args.limit :]
     if args.limit is not None and len(rows) > args.limit:
         print(
@@ -297,7 +308,10 @@ def cmd_list(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
         print(json.dumps([dataclasses.asdict(row) for row in shown], indent=2))
         return 0
     if not rows:
-        print(_empty_list_message(status))
+        if since is not None:
+            print(f"No decisions created since {since.isoformat()}.")
+        else:
+            print(_empty_list_message(status))
         return 0
     print(_decision_table(shown))
     return 0
@@ -369,7 +383,8 @@ def cmd_restore(conn: sqlite3.Connection, args: argparse.Namespace, today: date)
 
 
 def cmd_export(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
-    rows = db.list_decisions(conn, "all")
+    status = "open" if args.open else "graded" if args.graded else "all"
+    rows = db.list_decisions(conn, status)
     if args.out is None:
         _write_csv(sys.stdout, rows)
         return 0
@@ -440,6 +455,10 @@ def _csv_safe(value: object) -> object:
     if isinstance(value, str) and value.startswith(_FORMULA_PREFIXES):
         return "'" + value
     return value
+
+
+def _created_on(row: db.Decision) -> date:
+    return datetime.fromisoformat(row.created_at).date()
 
 
 def _graded_on(row: db.Decision) -> date:

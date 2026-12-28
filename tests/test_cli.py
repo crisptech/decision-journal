@@ -344,6 +344,32 @@ def test_export_writes_every_field_as_csv(capsys, conn):
     assert rows[1][7:] == ["", "", ""]
 
 
+def test_export_open_writes_only_ungraded_decisions(capsys, conn):
+    db.add_decision(conn, title="still open", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    seed(conn, [(80, "right")])
+    code, out, err = run(capsys, "export", "--open")
+    assert code == 0
+    assert err == ""
+    assert [row["title"] for row in csv.DictReader(io.StringIO(out))] == ["still open"]
+
+
+def test_export_graded_writes_only_graded_decisions(capsys, conn):
+    db.add_decision(conn, title="still open", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    seed(conn, [(80, "right")])
+    code, out, _ = run(capsys, "export", "--graded")
+    assert code == 0
+    assert [row["title"] for row in csv.DictReader(io.StringIO(out))] == ["decision 0"]
+    _, everything, _ = run(capsys, "export")
+    assert len(list(csv.DictReader(io.StringIO(everything)))) == 2
+
+
+def test_export_open_and_graded_together_are_refused(capsys, conn):
+    code, out, err = run(capsys, "export", "--open", "--graded")
+    assert code == 2
+    assert out == ""
+    assert "not allowed with argument" in err
+
+
 def test_export_shows_the_latest_grade(capsys, conn):
     db.add_decision(conn, title="graded twice", prediction="x", confidence=70, review_on=TODAY, now=NOW)
     run(capsys, "grade", "1", "right")
@@ -405,6 +431,60 @@ def test_list_json_is_an_array_of_decisions(capsys, conn):
         "outcome_note",
         "graded_at",
     }
+
+
+def test_list_since_shows_decisions_created_in_the_window(capsys, conn):
+    db.add_decision(conn, title="ancient choice", prediction="x", confidence=70, review_on=TODAY, now=NOW - timedelta(days=60))
+    db.add_decision(conn, title="recent open", prediction="x", confidence=70, review_on=TODAY, now=NOW - timedelta(days=5))
+    seed(conn, [(80, "right")])
+    code, out, err = run(capsys, "list", "--since", "30d")
+    assert code == 0
+    assert err == ""
+    assert "recent open" in out and "decision 0" in out
+    assert "ancient" not in out
+    _, js, _ = run(capsys, "list", "--since", "30d", "--json")
+    assert [row["title"] for row in json.loads(js)] == ["recent open", "decision 0"]
+
+
+def test_list_since_takes_a_date_and_combines_with_the_state_filter(capsys, conn):
+    db.add_decision(conn, title="early open", prediction="x", confidence=70, review_on=TODAY, now=datetime(2026, 8, 20, tzinfo=timezone.utc))
+    db.add_decision(conn, title="late open", prediction="x", confidence=70, review_on=TODAY, now=datetime(2026, 9, 5, tzinfo=timezone.utc))
+    late = db.add_decision(conn, title="late graded", prediction="x", confidence=70, review_on=TODAY, now=datetime(2026, 9, 6, tzinfo=timezone.utc))
+    db.grade_decision(conn, late, "right", now=NOW)
+
+    _, both, _ = run(capsys, "list", "--since", "2026-09-01")
+    assert "late open" in both and "late graded" in both
+    assert "early open" not in both
+    _, graded, _ = run(capsys, "list", "--since", "2026-09-01", "--graded")
+    assert "late graded" in graded and "late open" not in graded
+    _, opened, _ = run(capsys, "list", "--since", "2026-09-01", "--open")
+    assert "late open" in opened and "late graded" not in opened
+
+
+def test_list_since_limit_counts_only_decisions_in_the_window(capsys, conn):
+    db.add_decision(conn, title="ancient choice", prediction="x", confidence=70, review_on=TODAY, now=NOW - timedelta(days=60))
+    db.add_decision(conn, title="recent one", prediction="x", confidence=70, review_on=TODAY, now=NOW - timedelta(days=3))
+    db.add_decision(conn, title="recent two", prediction="x", confidence=70, review_on=TODAY, now=NOW - timedelta(days=1))
+    code, out, err = run(capsys, "list", "--since", "30d", "--limit", "1")
+    assert code == 0
+    assert "recent two" in out and "recent one" not in out and "ancient" not in out
+    assert "of 2 decisions" in err
+
+
+@pytest.mark.parametrize("window", ["0d", "later"])
+def test_list_since_refuses_a_bad_window(capsys, conn, window):
+    seed(conn, [(70, "right")])
+    code, out, err = run(capsys, "list", "--since", window)
+    assert code == 1
+    assert out == ""
+    assert "--since" in err
+
+
+def test_list_since_with_nothing_in_the_window_says_so(capsys, conn):
+    db.add_decision(conn, title="ancient choice", prediction="x", confidence=70, review_on=TODAY, now=NOW - timedelta(days=60))
+    code, out, _ = run(capsys, "list", "--since", "30d")
+    assert code == 0
+    assert out.strip() == "No decisions created since 2026-11-24."
 
 
 def test_list_when_empty(capsys):

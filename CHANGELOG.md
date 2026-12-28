@@ -2,6 +2,9 @@
 
 - `journal find TEXT` lists the decisions whose title, expectation or reasoning contains TEXT, ignoring case, so you can find an id without scanning `list`. It exits 1 when nothing matches.
 
+- `journal export --open` writes only the ungraded decisions, and `journal export --graded` only the graded ones.
+- `journal list --since 30d` shows only the decisions created in the last 30 days. `--since 2026-09-01` starts the window at a date. It works with `--open`, `--graded` and `--limit`.
+
 ## 0.5.0 (2026-12-27)
 
 - `journal stats --since 90d` counts only the decisions graded in the last 90 days. `--since 2026-09-01` starts the window at a date. The window follows each decision's latest grade. A `Window:` line shows the start date.
