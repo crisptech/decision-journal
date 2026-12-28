@@ -219,14 +219,24 @@ def test_search_folds_case_for_accented_text(conn):
     assert [d.title for d in db.search_decisions(conn, "CAFÉ")] == ["Café move"]
 
 
-def test_search_skips_deleted_decisions_and_grade_notes(conn):
+def test_search_matches_grade_notes_and_skips_deleted_decisions(conn):
     _add(conn, title="Hire Sam")
     _add(conn, title="Hire Pat")
     db.delete_decision(conn, 2, now=NOW)
     db.grade_decision(conn, 1, "right", note="Sam stayed on", now=NOW)
 
     assert [d.title for d in db.search_decisions(conn, "hire")] == ["Hire Sam"]
-    assert db.search_decisions(conn, "stayed on") == []
+    assert [d.title for d in db.search_decisions(conn, "stayed on")] == ["Hire Sam"]
+    assert db.search_decisions(conn, "hire pat") == []
+
+
+def test_search_finds_a_note_from_an_earlier_grade(conn):
+    _add(conn, title="Hire Sam")
+    db.grade_decision(conn, 1, "partly", note="slow start", now=NOW)
+    db.grade_decision(conn, 1, "right", note="came good", now=NOW)
+
+    assert [d.title for d in db.search_decisions(conn, "slow start")] == ["Hire Sam"]
+    assert [d.title for d in db.search_decisions(conn, "came good")] == ["Hire Sam"]
 
 
 @pytest.mark.parametrize("text", ["", "   "])

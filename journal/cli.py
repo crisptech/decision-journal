@@ -108,11 +108,13 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="WINDOW",
         help="also list decisions whose review date falls within WINDOW days, such as 7d",
     )
-    due.add_argument(
+    due_output = due.add_mutually_exclusive_group()
+    due_output.add_argument(
         "--quiet",
         action="store_true",
         help="print nothing; exit 1 if anything is due (or coming up with --within), 0 otherwise (for a scheduler)",
     )
+    due_output.add_argument("--json", action="store_true", help="print JSON instead of a table")
     due.set_defaults(handler=cmd_due)
 
     grade = commands.add_parser(
@@ -139,10 +141,15 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="WINDOW",
         help="only decisions created since WINDOW (UTC date), such as 30d or 2026-09-01",
     )
+    listing.add_argument(
+        "--until",
+        metavar="WINDOW",
+        help="only decisions created up to WINDOW (UTC date), such as 7d or 2026-09-30",
+    )
     listing.set_defaults(handler=cmd_list)
 
     finder = commands.add_parser(
-        "find", help="find decisions whose title, expectation or reasoning contains TEXT"
+        "find", help="find decisions whose title, expectation, reasoning or a grade note contains TEXT"
     )
     finder.add_argument("text", metavar="TEXT", help="words to look for, ignoring case")
     finder.add_argument("--json", action="store_true", help="print JSON instead of a table")
@@ -150,6 +157,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     show = commands.add_parser("show", help="show one decision in full, with its grade history")
     show.add_argument("id", type=int, help="decision id from list")
+    show.add_argument("--json", action="store_true", help="print JSON instead of text")
     show.set_defaults(handler=cmd_show)
 
     delete = commands.add_parser(
@@ -262,6 +270,9 @@ def cmd_due(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> 
     rows = db.due_decisions(conn, today, horizon)
     if args.quiet:
         return 1 if rows else 0
+    if args.json:
+        print(json.dumps([dataclasses.asdict(row) for row in rows], indent=2))
+        return 0
     if not rows:
         if horizon is None:
             print("Nothing is due for review.")
@@ -295,8 +306,15 @@ def cmd_list(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
         status = "deleted"
     rows = db.list_decisions(conn, status)
     since = parse_since(args.since, today) if args.since else None
+    until = parse_since(args.until, today, flag="--until") if args.until else None
+    if since is not None and until is not None and since > until:
+        raise JournalError(
+            f"--since {since.isoformat()} is later than --until {until.isoformat()}"
+        )
     if since is not None:
         rows = [row for row in rows if _created_on(row) >= since]
+    if until is not None:
+        rows = [row for row in rows if _created_on(row) <= until]
     shown = rows if args.limit is None else rows[-args.limit :]
     if args.limit is not None and len(rows) > args.limit:
         print(
@@ -308,8 +326,8 @@ def cmd_list(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
         print(json.dumps([dataclasses.asdict(row) for row in shown], indent=2))
         return 0
     if not rows:
-        if since is not None:
-            print(f"No decisions created since {since.isoformat()}.")
+        if since is not None or until is not None:
+            print(_no_created_message(since, until))
         else:
             print(_empty_list_message(status))
         return 0
@@ -329,6 +347,14 @@ def cmd_find(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
     return 0
 
 
+def _no_created_message(since: date | None, until: date | None) -> str:
+    if since is not None and until is not None:
+        return f"No decisions created from {since.isoformat()} to {until.isoformat()}."
+    if since is not None:
+        return f"No decisions created since {since.isoformat()}."
+    return f"No decisions created up to {until.isoformat()}."
+
+
 def _empty_list_message(status: str) -> str:
     if status == "open":
         return "No open decisions."
@@ -343,6 +369,13 @@ def cmd_show(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
     decision = db.get_decision(conn, args.id)
     if decision is None:
         raise db.missing_decision(args.id)
+    if args.json:
+        body = dataclasses.asdict(decision)
+        body["grade_history"] = [
+            dataclasses.asdict(event) for event in db.grade_history(conn, decision.id)
+        ]
+        print(json.dumps(body, indent=2))
+        return 0
     fields = [
         ("Title", decision.title),
         ("Expected", decision.prediction),

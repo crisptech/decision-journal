@@ -82,7 +82,7 @@ Changes the words or the review date of a decision. Give at least one option.
 - Editing never changes a grade.
 - `--reasoning ""` clears the reasoning.
 
-### `due [--within WINDOW] [--quiet]`
+### `due [--within WINDOW] [--quiet | --json]`
 
 Lists ungraded decisions whose review date is today or earlier, soonest first. A review date is a reminder, not a lock: you can grade a decision at any time.
 
@@ -90,18 +90,22 @@ Lists ungraded decisions whose review date is today or earlier, soonest first. A
 
 `--quiet` prints nothing. It exits with 1 when something is due and 0 when nothing is, so a scheduler can act on it. With `--within`, it exits with 1 when something is due or coming up in the window. See [Reminders](#reminders).
 
+`--json` prints the decisions `due` lists as an array, in the same shape as `list --json`. With nothing due it prints `[]`. It cannot be combined with `--quiet`.
+
 ### `grade ID {right,partly,wrong} [--note TEXT]`
 
 Records how a decision turned out. `right` is a full hit, `partly` is half a hit and `wrong` is a miss. `--note` keeps a short explanation.
 
 Grading a decision again changes its grade. Every grade is kept, and `show` lists them in order. Stats use the latest grade, so changing a grade changes the calibration numbers.
 
-### `list [--open | --graded | --deleted] [--since WINDOW] [--json] [--limit N]`
+### `list [--open | --graded | --deleted] [--since WINDOW] [--until WINDOW] [--json] [--limit N]`
 
 Lists decisions, oldest first, as a table. `--open` shows only ungraded decisions and `--graded` shows only graded ones. `--deleted` shows only the decisions hidden with `delete`, so you can find the id to pass to `restore`. `--json` prints an array with every field:
 `id`, `title`, `reasoning`, `prediction`, `confidence`, `created_at`, `review_on`, `outcome`, `outcome_note`, `graded_at`.
 
 `--since WINDOW` keeps only the decisions created in that window, such as `--since 30d` for the last 30 days or `--since 2026-09-01` for a start date. The window uses UTC dates, as `stats --since` does, and it works with the other options.
+
+`--until WINDOW` keeps only the decisions created up to that day, in the same forms as `--since`. Use both for a range: `--since 2026-09-01 --until 2026-09-30` shows September. `--since` cannot be later than `--until`.
 
 `--limit N` shows only the N most recent decisions, and a note says how many were left out. Titles longer than 40 characters are cut short with `...` in the table. `show` and `--json` always give the full title.
 
@@ -109,13 +113,15 @@ Deleted decisions are not listed unless you pass `--deleted`. With no decisions 
 
 ### `find TEXT [--json]`
 
-Finds the live decisions whose title, expectation or reasoning contains TEXT, ignoring case, so you can get the id for `show`, `edit` or `grade` without scanning `list`. The table has the same columns as `list`, oldest first. `--json` prints the same array as `list --json`. Grade notes are not searched, and deleted decisions are left out.
+Finds the live decisions whose title, expectation, reasoning or a grade note contains TEXT, ignoring case, so you can get the id for `show`, `edit` or `grade` without scanning `list`. Grade notes count, including a note on an earlier grade. The table has the same columns as `list`, oldest first. `--json` prints the same array as `list --json`. Deleted decisions are left out.
 
 If nothing matches, `find` says so on stderr and exits with 1.
 
-### `show ID`
+### `show ID [--json]`
 
 Prints one decision in full, including its reasoning, its grade note and every grade it has had.
+
+`--json` prints the decision as one object with the fields `list --json` prints, plus `grade_history`: every grade in order, each with `outcome`, `outcome_note` and `graded_at`.
 
 ### `delete ID`
 

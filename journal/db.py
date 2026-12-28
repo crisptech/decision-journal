@@ -215,19 +215,25 @@ def list_decisions(conn: sqlite3.Connection, status: str = "all") -> list[Decisi
 
 
 def search_decisions(conn: sqlite3.Connection, text: str) -> list[Decision]:
-    """Live decisions whose title, prediction or reasoning contains ``text``, ignoring case, oldest first.
+    """Live decisions whose title, prediction, reasoning or any grade note contains ``text``.
 
-    Grade notes are not searched.
+    Ignores case, oldest first. Every grade's note is searched, so a note on an earlier grade counts.
     """
     needle = text.strip().casefold()
     if not needle:
         raise JournalError("find needs some text to search for, such as: journal find sam")
+    notes: dict[int, list[str]] = {}
+    for decision_id, note in conn.execute(
+        "SELECT decision_id, outcome_note FROM grade_history WHERE outcome_note IS NOT NULL"
+    ):
+        notes.setdefault(decision_id, []).append(note.casefold())
     return [
         decision
         for decision in list_decisions(conn, "all")
         if needle in decision.title.casefold()
         or needle in decision.prediction.casefold()
         or needle in (decision.reasoning or "").casefold()
+        or any(needle in note for note in notes.get(decision.id, ()))
     ]
 
 

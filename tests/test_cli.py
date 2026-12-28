@@ -487,6 +487,46 @@ def test_list_since_with_nothing_in_the_window_says_so(capsys, conn):
     assert out.strip() == "No decisions created since 2026-11-24."
 
 
+def test_list_until_shows_decisions_created_up_to_the_date(capsys, conn):
+    db.add_decision(conn, title="early", prediction="x", confidence=70, review_on=TODAY, now=datetime(2026, 8, 20, tzinfo=timezone.utc))
+    db.add_decision(conn, title="middle", prediction="x", confidence=70, review_on=TODAY, now=datetime(2026, 9, 5, tzinfo=timezone.utc))
+    db.add_decision(conn, title="late", prediction="x", confidence=70, review_on=TODAY, now=datetime(2026, 10, 1, tzinfo=timezone.utc))
+    code, out, err = run(capsys, "list", "--since", "2026-09-01", "--until", "2026-09-30")
+    assert code == 0
+    assert err == ""
+    assert "middle" in out and "early" not in out and "late" not in out
+
+
+def test_list_until_takes_days_ago_and_combines_with_the_state_filter(capsys, conn):
+    db.add_decision(conn, title="old open", prediction="x", confidence=70, review_on=TODAY, now=NOW - timedelta(days=10))
+    old_graded = db.add_decision(conn, title="old graded", prediction="x", confidence=70, review_on=TODAY, now=NOW - timedelta(days=9))
+    db.grade_decision(conn, old_graded, "right", now=NOW)
+    db.add_decision(conn, title="recent open", prediction="x", confidence=70, review_on=TODAY, now=NOW - timedelta(days=2))
+
+    _, until_only, _ = run(capsys, "list", "--until", "7d")
+    assert "old open" in until_only and "old graded" in until_only
+    assert "recent open" not in until_only
+    _, graded, _ = run(capsys, "list", "--until", "7d", "--graded")
+    assert "old graded" in graded and "old open" not in graded
+
+
+@pytest.mark.parametrize("window", ["0d", "later", "2099-01-01"])
+def test_list_until_refuses_a_bad_window(capsys, conn, window):
+    seed(conn, [(70, "right")])
+    code, out, err = run(capsys, "list", "--until", window)
+    assert code == 1
+    assert out == ""
+    assert "--until" in err
+
+
+def test_list_since_later_than_until_is_refused(capsys, conn):
+    seed(conn, [(70, "right")])
+    code, out, err = run(capsys, "list", "--since", "2026-09-30", "--until", "2026-09-01")
+    assert code == 1
+    assert out == ""
+    assert "--since" in err and "--until" in err
+
+
 def test_list_when_empty(capsys):
     code, out, _ = run(capsys, "list")
     assert code == 0
@@ -530,6 +570,15 @@ def test_find_refuses_blank_text(capsys, conn, text):
     assert "needs some text" in err
 
 
+def test_find_matches_a_grade_note(capsys, conn):
+    ids = seed(conn, [(70, "right")])
+    db.grade_decision(conn, ids[0], "wrong", note="market dipped", now=NOW)
+    code, out, err = run(capsys, "find", "dipped")
+    assert code == 0
+    assert err == ""
+    assert "decision 0" in out
+
+
 def test_show_prints_every_field(capsys, conn):
     run(capsys, "add", "Hire Sam", "--expect", "offer accepted", "--confidence", "70", "--reasoning", "good fit")
     code, out, _ = run(capsys, "show", "1")
@@ -545,6 +594,26 @@ def test_show_prints_every_field(capsys, conn):
 def test_show_unknown_id(capsys):
     code, _, err = run(capsys, "show", "5")
     assert code == 1
+    assert "no decision with id 5" in err
+
+
+def test_show_json_is_one_decision_with_its_grade_history(capsys, conn):
+    ids = seed(conn, [(70, "right")])
+    db.grade_decision(conn, ids[0], "partly", note="slow start", now=NOW)
+    code, out, err = run(capsys, "show", "1", "--json")
+    assert code == 0
+    assert err == ""
+    body = json.loads(out)
+    assert body["id"] == 1 and body["title"] == "decision 0"
+    assert body["outcome"] == "partly" and body["confidence"] == 70
+    assert [event["outcome"] for event in body["grade_history"]] == ["right", "partly"]
+    assert body["grade_history"][1]["outcome_note"] == "slow start"
+
+
+def test_show_json_unknown_id_is_refused(capsys):
+    code, out, err = run(capsys, "show", "5", "--json")
+    assert code == 1
+    assert out == ""
     assert "no decision with id 5" in err
 
 
@@ -607,6 +676,38 @@ def test_due_within_refuses_a_bad_window(capsys, conn, text, message):
     assert code == 1
     assert out == ""
     assert message in err
+
+
+def test_due_json_is_an_array_of_the_decisions_due(capsys, conn):
+    db.add_decision(conn, title="due today", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    db.add_decision(conn, title="due tomorrow", prediction="x", confidence=70, review_on=TODAY + timedelta(days=1), now=NOW)
+    code, out, err = run(capsys, "due", "--json")
+    assert code == 0
+    assert err == ""
+    rows = json.loads(out)
+    assert [row["title"] for row in rows] == ["due today"]
+    assert rows[0]["confidence"] == 70
+
+
+def test_due_json_is_an_empty_array_when_nothing_is_due(capsys):
+    code, out, _ = run(capsys, "due", "--json")
+    assert code == 0
+    assert json.loads(out) == []
+
+
+def test_due_json_with_within_includes_the_upcoming(capsys, conn):
+    db.add_decision(conn, title="due today", prediction="x", confidence=70, review_on=TODAY, now=NOW)
+    db.add_decision(conn, title="in three days", prediction="x", confidence=70, review_on=TODAY + timedelta(days=3), now=NOW)
+    db.add_decision(conn, title="in ten days", prediction="x", confidence=70, review_on=TODAY + timedelta(days=10), now=NOW)
+    _, out, _ = run(capsys, "due", "--within", "7d", "--json")
+    assert [row["title"] for row in json.loads(out)] == ["due today", "in three days"]
+
+
+def test_due_json_and_quiet_together_are_refused(capsys, conn):
+    code, out, err = run(capsys, "due", "--json", "--quiet")
+    assert code == 2
+    assert out == ""
+    assert "not allowed with argument" in err
 
 
 def test_stats_below_the_gate_shows_the_message_only(capsys, conn):
