@@ -1,5 +1,7 @@
 ## Unreleased
 
+## 0.7.0 (2026-12-28)
+
 - `journal due --json` and `journal show ID --json` print JSON, in the same shape as `list --json`. `show --json` also includes every grade the decision has had. `due --json` cannot be combined with `--quiet`.
 - `journal find TEXT` also searches the grade notes, so a note written on an earlier grade can be found too.
 - `journal list --until WINDOW` shows only the decisions created up to WINDOW, such as `--until 7d` or `--until 2026-09-30`. Use it with `--since` to see a range, such as one month.
