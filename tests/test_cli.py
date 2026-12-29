@@ -36,6 +36,13 @@ def run(capsys, *argv):
     return code, captured.out, captured.err
 
 
+def run_at(capsys, today, utc_today, *argv):
+    """Run a command with the local day and the UTC day pinned separately."""
+    code = main(list(argv), today=today, utc_today=utc_today)
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
 def seed(conn, pairs, review_on=TODAY):
     """Add and grade decisions directly; returns their ids."""
     ids = []
@@ -620,6 +627,28 @@ def test_list_since_later_than_until_is_refused(capsys, conn):
     assert code == 1
     assert out == ""
     assert "--since" in err and "--until" in err
+
+
+def test_window_today_is_the_utc_date_not_the_local_date(capsys, conn):
+    # The local day is 2026-12-27, but UTC has already reached 2026-12-28.
+    db.add_decision(conn, title="made late", prediction="x", confidence=70, review_on=TODAY, now=datetime(2026, 12, 26, 12, tzinfo=timezone.utc))
+    code, out, err = run_at(capsys, date(2026, 12, 27), date(2026, 12, 28), "list", "--until", "2026-12-28")
+    assert code == 0
+    assert err == ""
+    assert "made late" in out
+
+
+def test_window_days_count_back_from_the_utc_date(capsys, conn):
+    db.add_decision(conn, title="two days back", prediction="x", confidence=70, review_on=TODAY, now=datetime(2026, 12, 26, 12, tzinfo=timezone.utc))
+    _, out, _ = run_at(capsys, date(2026, 12, 27), date(2026, 12, 28), "list", "--since", "1d")
+    assert "two days back" not in out
+
+
+def test_stats_since_counts_days_back_from_the_utc_date(capsys, conn):
+    decision_id = db.add_decision(conn, title="graded then", prediction="x", confidence=70, review_on=TODAY, now=NOW - timedelta(days=30))
+    db.grade_decision(conn, decision_id, "right", now=datetime(2026, 12, 26, 12, tzinfo=timezone.utc))
+    _, out, _ = run_at(capsys, date(2026, 12, 27), date(2026, 12, 28), "stats", "--since", "1d")
+    assert "Graded decisions: 0" in out
 
 
 def test_list_when_empty(capsys):

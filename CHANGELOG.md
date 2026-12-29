@@ -1,5 +1,7 @@
 ## Unreleased
 
+- `journal list --since`, `journal list --until` and `journal stats --since` count "today" as the UTC date, as their help and the README say. Before, they used your local date, so in the hours when UTC is already a day ahead of your clock, `--until` refused today's UTC date as "in the future". `--since 7d` now counts back from the UTC date, so in those hours it can include or drop one day's decisions. Review dates and `due --within` still use your local date.
+
 ## 0.7.0 (2026-12-28)
 
 - `journal due --json` and `journal show ID --json` print JSON, in the same shape as `list --json`. `show --json` also includes every grade the decision has had. `due --json` cannot be combined with `--quiet`.

@@ -13,7 +13,7 @@ import json
 import sqlite3
 import sys
 from collections.abc import Callable, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, NoReturn, TextIO
 
@@ -201,8 +201,17 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None, *, today: date | None = None) -> int:
-    """Run one command and return its exit status. ``today`` is injectable for tests."""
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    today: date | None = None,
+    utc_today: date | None = None,
+) -> int:
+    """Run one command and return its exit status.
+
+    ``today`` is the local calendar day, and ``utc_today`` is the UTC day that the window
+    commands (--since, --until, stats --since) count from. Both are injectable for tests.
+    """
     parser = build_parser()
     try:
         args = parser.parse_args(argv)
@@ -213,6 +222,15 @@ def main(argv: Sequence[str] | None = None, *, today: date | None = None) -> int
         return 2
 
     day = today if today is not None else date.today()
+    # Window filters compare against UTC dates, so they count from the UTC day. A test that
+    # pins only ``today`` gets the same day for both clocks.
+    if utc_today is not None:
+        window_day = utc_today
+    elif today is not None:
+        window_day = today
+    else:
+        window_day = datetime.now(timezone.utc).date()
+    args.utc_today = window_day
     try:
         conn = db.connect()
     except (OSError, sqlite3.Error, JournalError) as exc:
@@ -329,8 +347,8 @@ def cmd_list(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
         status = "deleted"
     tag = db.normalize_tag(args.tag) if args.tag is not None else None
     rows = db.list_decisions(conn, status, tag=tag)
-    since = parse_since(args.since, today) if args.since else None
-    until = parse_since(args.until, today, flag="--until") if args.until else None
+    since = parse_since(args.since, args.utc_today) if args.since else None
+    until = parse_since(args.until, args.utc_today, flag="--until") if args.until else None
     if since is not None and until is not None and since > until:
         raise JournalError(
             f"--since {since.isoformat()} is later than --until {until.isoformat()}"
@@ -462,7 +480,7 @@ def cmd_export(conn: sqlite3.Connection, args: argparse.Namespace, today: date) 
 
 
 def cmd_stats(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
-    since = parse_since(args.since, today) if args.since else None
+    since = parse_since(args.since, args.utc_today) if args.since else None
     graded = db.list_decisions(conn, "graded")
     if since is not None:
         graded = [row for row in graded if _graded_on(row) >= since]
