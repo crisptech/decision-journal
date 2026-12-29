@@ -158,7 +158,7 @@ def build_parser() -> argparse.ArgumentParser:
     listing.set_defaults(handler=cmd_list)
 
     finder = commands.add_parser(
-        "find", help="find decisions whose title, expectation, reasoning or a grade note contains TEXT"
+        "find", help="find decisions whose title, expectation, reasoning, tag or a grade note contains TEXT"
     )
     finder.add_argument("text", metavar="TEXT", help="words to look for, ignoring case")
     finder.add_argument("--json", action="store_true", help="print JSON instead of a table")
@@ -196,6 +196,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="WINDOW",
         help="only count decisions graded since WINDOW, such as 90d or 2026-09-01",
     )
+    stat.add_argument("--tag", metavar="TEXT", help="only count decisions with this tag, ignoring case")
     stat.set_defaults(handler=cmd_stats)
 
     return parser
@@ -420,6 +421,9 @@ def cmd_show(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
         body["grade_history"] = [
             dataclasses.asdict(event) for event in db.grade_history(conn, decision.id)
         ]
+        body["tag_history"] = [
+            dataclasses.asdict(event) for event in db.tag_history(conn, decision.id)
+        ]
         print(json.dumps(body, indent=2))
         return 0
     fields = [
@@ -481,7 +485,8 @@ def cmd_export(conn: sqlite3.Connection, args: argparse.Namespace, today: date) 
 
 def cmd_stats(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
     since = parse_since(args.since, args.utc_today) if args.since else None
-    graded = db.list_decisions(conn, "graded")
+    tag = db.normalize_tag(args.tag) if args.tag is not None else None
+    graded = db.list_decisions(conn, "graded", tag=tag)
     if since is not None:
         graded = [row for row in graded if _graded_on(row) >= since]
     pairs = [(row.confidence, row.outcome) for row in graded]
@@ -489,11 +494,13 @@ def cmd_stats(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -
     insights = stats.insight_lines(calibration)
 
     if args.json:
-        print(json.dumps(_stats_json(calibration, insights, since), indent=2))
+        print(json.dumps(_stats_json(calibration, insights, since, tag), indent=2))
         return 0
 
     if since is not None:
         print(f"Window: graded since {since.isoformat()}")
+    if tag is not None:
+        print(f"Tag: {tag}")
     print(f"Graded decisions: {calibration.graded}")
     if not calibration.ready:
         print(f"Grade at least {stats.MIN_GRADED} decisions to see calibration.")
@@ -552,11 +559,12 @@ def _graded_on(row: db.Decision) -> date:
 
 
 def _stats_json(
-    calibration: stats.Calibration, insights: list[str], since: date | None
+    calibration: stats.Calibration, insights: list[str], since: date | None, tag: str | None
 ) -> dict[str, Any]:
     return {
         "graded": calibration.graded,
         "since": since.isoformat() if since else None,
+        "tag": tag,
         "min_graded": stats.MIN_GRADED,
         "ready": calibration.ready,
         "brier_score": calibration.brier,

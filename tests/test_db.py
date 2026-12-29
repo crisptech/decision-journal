@@ -28,7 +28,7 @@ def test_connect_creates_folder_and_schema(tmp_path):
     conn = db.connect(target)
     try:
         assert target.exists()
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
         columns = [row[1] for row in conn.execute("PRAGMA table_info(decisions)")]
         assert columns == [
             "id",
@@ -274,7 +274,7 @@ def test_get_missing_decision_returns_none(conn):
 def test_newer_schema_is_refused(tmp_path):
     path = tmp_path / "journal.db"
     raw = sqlite3.connect(path)
-    raw.execute("PRAGMA user_version = 4")
+    raw.execute("PRAGMA user_version = 5")
     raw.commit()
     raw.close()
     with pytest.raises(JournalError, match="newer version"):
@@ -296,7 +296,7 @@ def test_reopening_keeps_data(tmp_path):
     second = db.connect(path)
     try:
         assert db.get_decision(second, 1).title == "Hire Sam"
-        assert second.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert second.execute("PRAGMA user_version").fetchone()[0] == 4
     finally:
         second.close()
 
@@ -349,7 +349,7 @@ def test_v1_journal_is_upgraded_in_place_and_keeps_its_grades(tmp_path):
     _write_v1_journal(path)
     conn = db.connect(path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
         assert [(d.title, d.outcome, d.outcome_note) for d in db.list_decisions(conn)] == [
             ("graded one", "right", "on time"),
             ("still open", None, None),
@@ -430,12 +430,57 @@ def test_v2_journal_is_upgraded_in_place_and_takes_tags(tmp_path):
     _write_v2_journal(path)
     conn = db.connect(path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
         decision = db.get_decision(conn, 1)
         assert (decision.title, decision.outcome) == ("Hire Sam", "right")
         assert [event.outcome for event in db.grade_history(conn, 1)] == ["right"]
         db.set_tags(conn, 1, ["client"])
         assert db.tags_by_id(conn) == {1: ("client",)}
+    finally:
+        conn.close()
+
+
+# The decisions, grade_history and decision_tags tables exactly as version 0.7.0 (schema 3) wrote them.
+V3_TAGS_DDL = """
+CREATE TABLE IF NOT EXISTS decision_tags (
+    decision_id  INTEGER NOT NULL REFERENCES decisions(id),
+    tag          TEXT NOT NULL,
+    PRIMARY KEY (decision_id, tag)
+)
+"""
+
+
+def _write_v3_journal(path):
+    raw = sqlite3.connect(path)
+    raw.execute(V2_DECISIONS_DDL)
+    raw.execute(V2_HISTORY_DDL)
+    raw.execute(V3_TAGS_DDL)
+    raw.execute(
+        "INSERT INTO decisions (title, reasoning, prediction, confidence, created_at, review_on) "
+        "VALUES ('Hire Sam', NULL, 'offer accepted', 70, '2026-12-01T09:00:00+00:00', '2026-12-20')"
+    )
+    raw.execute("INSERT INTO decision_tags (decision_id, tag) VALUES (1, 'client')")
+    raw.execute("PRAGMA user_version = 3")
+    raw.commit()
+    raw.close()
+
+
+def test_v3_journal_is_upgraded_to_schema_4_and_keeps_its_tags(tmp_path):
+    path = tmp_path / "journal.db"
+    _write_v3_journal(path)
+    conn = db.connect(path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert db.tags_by_id(conn) == {1: ("client",)}
+        # Changes made before the upgrade were never recorded, so the history starts empty.
+        assert db.tag_history(conn, 1) == []
+        assert [row[1] for row in conn.execute("PRAGMA table_info(tag_history)")] == [
+            "id",
+            "decision_id",
+            "tag",
+            "action",
+            "changed_at",
+        ]
     finally:
         conn.close()
 
@@ -491,6 +536,40 @@ def test_tags_stay_through_delete_and_restore(conn):
     assert db.tags_by_id(conn)[decision_id] == ("client",)
     db.restore_decision(conn, decision_id)
     assert db.tags_by_id(conn)[decision_id] == ("client",)
+
+
+def test_tag_changes_are_recorded_in_order(conn):
+    decision_id = _add(conn, tags=["ops"])
+    db.set_tags(conn, decision_id, ["ops", "vendor"], now=NOW + timedelta(hours=1))
+    db.set_tags(conn, decision_id, ["vendor"], now=NOW + timedelta(hours=2))
+    events = db.tag_history(conn, decision_id)
+    assert [(event.tag, event.action) for event in events] == [
+        ("ops", "added"),
+        ("vendor", "added"),
+        ("ops", "removed"),
+    ]
+    assert [event.changed_at for event in events] == [
+        "2026-12-24T09:30:00+00:00",
+        "2026-12-24T10:30:00+00:00",
+        "2026-12-24T11:30:00+00:00",
+    ]
+
+
+def test_a_tag_change_that_changes_nothing_records_nothing(conn):
+    decision_id = _add(conn, tags=["ops"])
+    db.set_tags(conn, decision_id, ["OPS "], now=NOW + timedelta(hours=1))
+    assert [event.action for event in db.tag_history(conn, decision_id)] == ["added"]
+
+
+def test_tag_history_stays_through_delete_and_restore(conn):
+    decision_id = _add(conn, tags=["ops"])
+    db.set_tags(conn, decision_id, [], now=NOW + timedelta(hours=1))
+    db.delete_decision(conn, decision_id, now=NOW)
+    db.restore_decision(conn, decision_id)
+    assert [(event.tag, event.action) for event in db.tag_history(conn, decision_id)] == [
+        ("ops", "added"),
+        ("ops", "removed"),
+    ]
 
 
 def test_list_by_tag_ignores_case_and_leaves_out_deleted(conn):

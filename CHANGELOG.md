@@ -1,5 +1,10 @@
 ## Unreleased
 
+- `journal stats --tag TEXT` counts only the graded decisions with that tag, ignoring case, and prints a `Tag:` line. `journal stats --json` gains a `tag` field, which is `null` without a tag filter.
+- `journal find TEXT` also matches tag names, so `find client` finds a decision tagged `client` even when its title does not say so.
+- Tag changes are kept in a new `tag_history` table. Each tag a decision gains or loses is recorded, so `edit --tag` keeps a record of the tags it replaces. This includes the tags a decision is created with. `journal show ID --json` prints them as `tag_history`. The text `show` output does not change.
+- The journal file moves to schema version 4 on first open. The upgrade keeps every decision, grade, grade note and tag. Tag changes made before the upgrade are not in `tag_history`, which starts empty. Versions 0.7.1 and earlier cannot open a schema 4 file, so copy `journal.db` first if you might go back.
+
 ## 0.7.1 (2026-12-29)
 
 - `journal list --since`, `journal list --until` and `journal stats --since` count "today" as the UTC date, as their help and the README say. Before, they used your local date, so in the hours when UTC is already a day ahead of your clock, `--until` refused today's UTC date as "in the future". `--since 7d` now counts back from the UTC date, so in those hours it can include or drop one day's decisions. Review dates and `due --within` still use your local date.

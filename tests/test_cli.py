@@ -703,6 +703,37 @@ def test_find_matches_a_grade_note(capsys, conn):
     assert "decision 0" in out
 
 
+def test_find_matches_a_tag_name(capsys, conn):
+    db.add_decision(conn, title="Hire Sam", prediction="x", confidence=70, review_on=TODAY, tags=["client"], now=NOW)
+    db.add_decision(conn, title="Move office", prediction="x", confidence=60, review_on=TODAY, now=NOW)
+    code, out, err = run(capsys, "find", "CLIENT")
+    assert code == 0
+    assert err == ""
+    assert "Hire Sam" in out and "Move office" not in out
+
+
+def test_find_skips_a_deleted_decision_whose_tag_matches(capsys, conn):
+    decision_id = db.add_decision(conn, title="Hire Sam", prediction="x", confidence=70, review_on=TODAY, tags=["client"], now=NOW)
+    db.delete_decision(conn, decision_id, now=NOW)
+    code, out, err = run(capsys, "find", "client")
+    assert code == 1
+    assert out == ""
+
+
+def test_show_json_includes_the_tag_history(capsys, conn):
+    run(capsys, "add", "Hire Sam", "--expect", "offer accepted", "--confidence", "70", "--tag", "client")
+    run(capsys, "edit", "1", "--tag", "hiring")
+    code, out, _ = run(capsys, "show", "1", "--json")
+    assert code == 0
+    history = json.loads(out)["tag_history"]
+    assert [(row["tag"], row["action"]) for row in history] == [
+        ("client", "added"),
+        ("client", "removed"),
+        ("hiring", "added"),
+    ]
+    assert set(history[0]) == {"tag", "action", "changed_at"}
+
+
 def test_show_prints_every_field(capsys, conn):
     run(capsys, "add", "Hire Sam", "--expect", "offer accepted", "--confidence", "70", "--reasoning", "good fit")
     code, out, _ = run(capsys, "show", "1")
@@ -887,6 +918,7 @@ def test_stats_json_below_the_gate(capsys, conn):
     assert data == {
         "graded": 3,
         "since": None,
+        "tag": None,
         "min_graded": 10,
         "ready": False,
         "brier_score": None,
@@ -933,6 +965,38 @@ def test_stats_json_reports_the_window(capsys, conn):
     code, out, _ = run(capsys, "stats", "--since", "90d", "--json")
     assert code == 0
     assert json.loads(out)["since"] == "2026-09-25"
+
+
+def test_stats_tag_counts_only_decisions_with_that_tag(capsys, conn):
+    for index in range(3):
+        decision_id = db.add_decision(
+            conn, title=f"ops {index}", prediction="x", confidence=70, review_on=TODAY, tags=["ops"], now=NOW
+        )
+        db.grade_decision(conn, decision_id, "right", now=NOW)
+    seed(conn, [(70, "right")] * 2)
+    code, out, err = run(capsys, "stats", "--tag", "OPS")
+    assert code == 0
+    assert err == ""
+    assert "Tag: ops" in out
+    assert "Graded decisions: 3" in out
+    _, none, _ = run(capsys, "stats", "--tag", "nothing")
+    assert "Graded decisions: 0" in none
+
+
+def test_stats_json_reports_the_tag(capsys, conn):
+    decision_id = db.add_decision(conn, title="ops", prediction="x", confidence=70, review_on=TODAY, tags=["ops"], now=NOW)
+    db.grade_decision(conn, decision_id, "right", now=NOW)
+    code, out, _ = run(capsys, "stats", "--tag", "ops", "--json")
+    assert code == 0
+    assert json.loads(out)["tag"] == "ops"
+
+
+def test_stats_tag_refuses_blank_text(capsys, conn):
+    seed(conn, [(70, "right")])
+    code, out, err = run(capsys, "stats", "--tag", "   ")
+    assert code == 1
+    assert out == ""
+    assert "tag cannot be empty" in err
 
 
 def test_no_command_is_a_usage_error(capsys):

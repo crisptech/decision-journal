@@ -1,4 +1,4 @@
-"""SQLite storage. Schema version 3: ``decisions``, an append-only ``grade_history`` and ``decision_tags``."""
+"""SQLite storage. Schema version 4: ``decisions``, append-only ``grade_history`` and ``tag_history``, and ``decision_tags``."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from .errors import JournalError
 
 ENV_VAR = "DECISION_JOURNAL_DIR"
 DB_FILENAME = "journal.db"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 MAX_TAG_LENGTH = 40
 MIN_CONFIDENCE = 50
 MAX_CONFIDENCE = 99
@@ -55,6 +55,16 @@ CREATE TABLE IF NOT EXISTS decision_tags (
 )
 """
 
+_TAG_HISTORY_DDL = """
+CREATE TABLE IF NOT EXISTS tag_history (
+    id           INTEGER PRIMARY KEY,
+    decision_id  INTEGER NOT NULL REFERENCES decisions(id),
+    tag          TEXT NOT NULL,
+    action       TEXT NOT NULL CHECK (action IN ('added', 'removed')),
+    changed_at   TEXT NOT NULL
+)
+"""
+
 # Columns read into Decision. deleted_at is deliberately not part of Decision.
 _COLUMNS = (
     "id, title, reasoning, prediction, confidence, created_at, review_on, "
@@ -85,6 +95,13 @@ class GradeEvent:
     outcome: str
     outcome_note: str | None
     graded_at: str
+
+
+@dataclass(frozen=True)
+class TagEvent:
+    tag: str
+    action: str
+    changed_at: str
 
 
 def default_journal_dir() -> Path:
@@ -139,11 +156,16 @@ def _ensure_schema(conn: sqlite3.Connection, target: Path) -> None:
             conn.execute(_DECISIONS_DDL)
             conn.execute(_HISTORY_DDL)
             conn.execute(_TAGS_DDL)
+            conn.execute(_TAG_HISTORY_DDL)
         elif version == 1:
             _migrate_v1_to_v2(conn)
             _migrate_v2_to_v3(conn)
+            _migrate_v3_to_v4(conn)
         elif version == 2:
             _migrate_v2_to_v3(conn)
+            _migrate_v3_to_v4(conn)
+        elif version == 3:
+            _migrate_v3_to_v4(conn)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     except BaseException:
         conn.rollback()
@@ -165,6 +187,11 @@ def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
 def _migrate_v2_to_v3(conn: sqlite3.Connection) -> None:
     """Add the tags table. Decisions and grades are not touched."""
     conn.execute(_TAGS_DDL)
+
+
+def _migrate_v3_to_v4(conn: sqlite3.Connection) -> None:
+    """Add the tag history table. Nothing is backfilled, so earlier tag changes are not recorded."""
+    conn.execute(_TAG_HISTORY_DDL)
 
 
 def check_confidence(value: int) -> int:
@@ -192,6 +219,7 @@ def add_decision(
     prediction = _single_line(prediction, "--expect")
     check_confidence(confidence)
     tag_list = normalize_tags(tags)
+    created_at = _utc_iso(now)
     with conn:
         cursor = conn.execute(
             "INSERT INTO decisions "
@@ -202,12 +230,13 @@ def add_decision(
                 _optional_text(reasoning),
                 prediction,
                 confidence,
-                _utc_iso(now),
+                created_at,
                 review_on.isoformat(),
             ),
         )
         decision_id = int(cursor.lastrowid)
         _write_tags(conn, decision_id, tag_list)
+        _record_tag_changes(conn, decision_id, (), tag_list, created_at)
     return decision_id
 
 
@@ -261,17 +290,25 @@ def normalize_tags(tags: Iterable[str] | None) -> list[str]:
     return result
 
 
-def set_tags(conn: sqlite3.Connection, decision_id: int, tags: Iterable[str]) -> None:
-    """Replace a live decision's tags with ``tags``. An empty list removes them all."""
+def set_tags(
+    conn: sqlite3.Connection, decision_id: int, tags: Iterable[str], now: datetime | None = None
+) -> None:
+    """Replace a live decision's tags with ``tags``. An empty list removes them all.
+
+    Each tag added or removed is appended to ``tag_history``. A change that leaves the set as it was records nothing.
+    """
     tag_list = normalize_tags(tags)
+    changed_at = _utc_iso(now)
     with conn:
         found = conn.execute(
             "SELECT 1 FROM decisions WHERE id = ? AND deleted_at IS NULL", (decision_id,)
         ).fetchone()
         if found is None:
             raise missing_decision(decision_id)
+        before = tags_of(conn, decision_id)
         conn.execute("DELETE FROM decision_tags WHERE decision_id = ?", (decision_id,))
         _write_tags(conn, decision_id, tag_list)
+        _record_tag_changes(conn, decision_id, before, tag_list, changed_at)
 
 
 def tags_of(conn: sqlite3.Connection, decision_id: int) -> tuple[str, ...]:
@@ -292,6 +329,32 @@ def tags_by_id(conn: sqlite3.Connection) -> dict[int, tuple[str, ...]]:
     return {decision_id: tuple(tags) for decision_id, tags in found.items()}
 
 
+def tag_history(conn: sqlite3.Connection, decision_id: int) -> list[TagEvent]:
+    """Every tag change on one decision, oldest first. Deleted decisions keep theirs."""
+    rows = conn.execute(
+        "SELECT tag, action, changed_at FROM tag_history WHERE decision_id = ? ORDER BY id",
+        (decision_id,),
+    ).fetchall()
+    return [TagEvent(tag=row[0], action=row[1], changed_at=row[2]) for row in rows]
+
+
+def _record_tag_changes(
+    conn: sqlite3.Connection,
+    decision_id: int,
+    before: Iterable[str],
+    after: Iterable[str],
+    changed_at: str,
+) -> None:
+    """Append one history row per tag removed or added: removals first, each group sorted."""
+    old, new = set(before), set(after)
+    rows = [(decision_id, tag, "removed", changed_at) for tag in sorted(old - new)]
+    rows += [(decision_id, tag, "added", changed_at) for tag in sorted(new - old)]
+    conn.executemany(
+        "INSERT INTO tag_history (decision_id, tag, action, changed_at) VALUES (?, ?, ?, ?)",
+        rows,
+    )
+
+
 def _write_tags(conn: sqlite3.Connection, decision_id: int, tags: list[str]) -> None:
     conn.executemany(
         "INSERT INTO decision_tags (decision_id, tag) VALUES (?, ?)",
@@ -300,7 +363,7 @@ def _write_tags(conn: sqlite3.Connection, decision_id: int, tags: list[str]) -> 
 
 
 def search_decisions(conn: sqlite3.Connection, text: str) -> list[Decision]:
-    """Live decisions whose title, prediction, reasoning or any grade note contains ``text``.
+    """Live decisions whose title, prediction, reasoning, tag or any grade note contains ``text``.
 
     Ignores case, oldest first. Every grade's note is searched, so a note on an earlier grade counts.
     """
@@ -312,12 +375,14 @@ def search_decisions(conn: sqlite3.Connection, text: str) -> list[Decision]:
         "SELECT decision_id, outcome_note FROM grade_history WHERE outcome_note IS NOT NULL"
     ):
         notes.setdefault(decision_id, []).append(note.casefold())
+    tags = tags_by_id(conn)
     return [
         decision
         for decision in list_decisions(conn, "all")
         if needle in decision.title.casefold()
         or needle in decision.prediction.casefold()
         or needle in (decision.reasoning or "").casefold()
+        or any(needle in tag for tag in tags.get(decision.id, ()))
         or any(needle in note for note in notes.get(decision.id, ()))
     ]
 

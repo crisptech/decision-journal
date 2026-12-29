@@ -82,7 +82,7 @@ Changes the words or the review date of a decision. Give at least one option.
 - The confidence cannot be changed. It is the forecast that gets scored, so it stays as you first wrote it.
 - Editing never changes a grade.
 - `--reasoning ""` clears the reasoning.
-- `--tag TEXT` replaces every tag the decision has with the ones you give. Repeat it for more. The old tags are removed, not kept. `--clear-tags` removes every tag, and it cannot be combined with `--tag`.
+- `--tag TEXT` replaces every tag the decision has with the ones you give. Repeat it for more. The old tags leave the decision, and each removal is kept in its tag history, which `show --json` prints. `--clear-tags` removes every tag, and it cannot be combined with `--tag`.
 
 ### `due [--within WINDOW] [--quiet | --json]`
 
@@ -117,7 +117,7 @@ Deleted decisions are not listed unless you pass `--deleted`. With no decisions 
 
 ### `find TEXT [--json]`
 
-Finds the live decisions whose title, expectation, reasoning or a grade note contains TEXT, ignoring case, so you can get the id for `show`, `edit` or `grade` without scanning `list`. Grade notes count, including a note on an earlier grade. The table has the same columns as `list`, oldest first. `--json` prints the same array as `list --json`. Deleted decisions are left out.
+Finds the live decisions whose title, expectation, reasoning, tag or a grade note contains TEXT, ignoring case, so you can get the id for `show`, `edit` or `grade` without scanning `list`. Tags and grade notes count, including a note on an earlier grade. So `find client` finds a decision tagged `client` even when its title does not say so. The table has the same columns as `list`, oldest first. `--json` prints the same array as `list --json`. Deleted decisions are left out.
 
 If nothing matches, `find` says so on stderr and exits with 1.
 
@@ -125,7 +125,7 @@ If nothing matches, `find` says so on stderr and exits with 1.
 
 Prints one decision in full, including its reasoning, its grade note and every grade it has had.
 
-`--json` prints the decision as one object with the fields `list --json` prints, plus `grade_history`: every grade in order, each with `outcome`, `outcome_note` and `graded_at`. The text output has a `Tags` line.
+`--json` prints the decision as one object with the fields `list --json` prints, plus `grade_history`: every grade in order, each with `outcome`, `outcome_note` and `graded_at`, and `tag_history`: every tag added or removed, in order, each with `tag`, `action` (`added` or `removed`) and `changed_at`. Tag changes made before the file moved to schema 4 are not in `tag_history`. The text output has a `Tags` line.
 
 ### `delete ID`
 
@@ -149,11 +149,13 @@ journal export --out decisions.csv
 
 Text that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading apostrophe, so a spreadsheet shows it as text instead of running it as a formula. Numbers and dates are not changed.
 
-### `stats [--since WINDOW] [--json]`
+### `stats [--since WINDOW] [--tag TEXT] [--json]`
 
 Prints the calibration report. See [How calibration is scored](#how-calibration-is-scored). `--json` prints the same numbers as JSON. Average confidence and hit rate are in percent (74.0 means 74 percent). Deleted decisions are left out.
 
 `--since WINDOW` counts only the decisions whose latest grade falls inside the window, and prints a `Window:` line above the count. `WINDOW` is a number of days with `d`, such as `90d` for the last 90 days, or a date such as `2026-09-01`. It cannot be in the future. Without `--since`, `stats` covers every graded decision. `--json` adds a `since` field, which is `null` when there is no window.
+
+`--tag TEXT` counts only the graded decisions with that tag, ignoring case, and prints a `Tag:` line above the count. It works with `--since`. `--json` adds a `tag` field, which is `null` when there is no tag filter.
 
 Example, from a scratch journal with ten graded decisions:
 
@@ -210,9 +212,9 @@ $env:DECISION_JOURNAL_DIR = "$env:TEMP\journal-trial"
 journal add "Trial decision" --expect "it works" --confidence 60
 ```
 
-The file records its schema version in SQLite's `user_version` (currently 3). A file written by a newer version of the tool is refused rather than changed. To back up, copy `journal.db` while no command is running.
+The file records its schema version in SQLite's `user_version` (currently 4). A file written by a newer version of the tool is refused rather than changed. To back up, copy `journal.db` while no command is running.
 
-**Upgrading.** The first time this version opens a version 1 file (written by 0.1.0) or a version 2 file (written by 0.2.0 through 0.6.0), it upgrades the file in place and keeps every decision, grade and grade note. Versions before this one cannot open the upgraded file, so copy `journal.db` first if you might go back.
+**Upgrading.** The first time this version opens a version 1, 2 or 3 file (written by 0.1.0, by 0.2.0 through 0.6.0, or by 0.7.0 and 0.7.1), it upgrades the file in place and keeps every decision, grade, grade note and tag. Tag changes made before the upgrade are not in the tag history. Versions before this one cannot open the upgraded file, so copy `journal.db` first if you might go back.
 
 ## How calibration is scored
 
@@ -251,7 +253,7 @@ Worked example. Five decisions fall in the 70-79 band with stated confidences 70
 ## Development
 
 - Run tests with `python -m pytest -q`. `tests/conftest.py` points `DECISION_JOURNAL_DIR` at a temporary folder for every test and fails any test that reaches the default journal folder.
-- Code map: `journal/db.py` (SQLite storage, schema version 2 and the upgrade from version 1), `journal/stats.py` (calibration; pure functions), `journal/dates.py` (review dates), `journal/cli.py` (commands, output and exit codes), `journal/__main__.py` (`python -m journal`).
+- Code map: `journal/db.py` (SQLite storage, schema version 4 and the upgrades from versions 1 to 3), `journal/stats.py` (calibration; pure functions), `journal/dates.py` (review dates), `journal/cli.py` (commands, output and exit codes), `journal/__main__.py` (`python -m journal`).
 - Continuous integration: `.github/workflows/test.yml` runs the tests on Windows, macOS and Linux with Python 3.11 and 3.13, on every pull request and on every push to `main`.
 
 ## Changes
