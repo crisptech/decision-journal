@@ -833,6 +833,88 @@ def test_due_within_refuses_a_bad_window(capsys, conn, text, message):
     assert message in err
 
 
+def test_due_tag_lists_only_the_due_decisions_with_that_tag(capsys, conn):
+    db.add_decision(conn, title="client due", prediction="x", confidence=70, review_on=TODAY, tags=["client"], now=NOW)
+    db.add_decision(conn, title="hiring due", prediction="x", confidence=70, review_on=TODAY, tags=["hiring"], now=NOW)
+    db.add_decision(
+        conn, title="client later", prediction="x", confidence=70,
+        review_on=TODAY + timedelta(days=5), tags=["client"], now=NOW,
+    )
+    code, out, err = run(capsys, "due", "--tag", "CLIENT")
+    assert code == 0
+    assert err == ""
+    assert "client due" in out
+    assert "hiring due" not in out
+    assert "client later" not in out
+
+
+def test_due_tag_quiet_signals_only_for_that_tag(capsys, conn):
+    db.add_decision(conn, title="hiring due", prediction="x", confidence=70, review_on=TODAY, tags=["hiring"], now=NOW)
+    assert run(capsys, "due", "--tag", "client", "--quiet") == (0, "", "")
+    assert run(capsys, "due", "--tag", "hiring", "--quiet") == (1, "", "")
+
+
+def test_due_tag_says_when_nothing_with_that_tag_is_due(capsys, conn):
+    db.add_decision(conn, title="hiring due", prediction="x", confidence=70, review_on=TODAY, tags=["hiring"], now=NOW)
+    code, out, _ = run(capsys, "due", "--tag", "client")
+    assert code == 0
+    assert out.strip() == "Nothing is due for review with tag client."
+
+
+def test_due_tag_combines_with_within_and_json(capsys, conn):
+    db.add_decision(
+        conn, title="client soon", prediction="x", confidence=70,
+        review_on=TODAY + timedelta(days=3), tags=["client"], now=NOW,
+    )
+    db.add_decision(
+        conn, title="hiring soon", prediction="x", confidence=70,
+        review_on=TODAY + timedelta(days=3), tags=["hiring"], now=NOW,
+    )
+    code, out, _ = run(capsys, "due", "--tag", "client", "--within", "7d", "--json")
+    assert code == 0
+    assert [row["title"] for row in json.loads(out)] == ["client soon"]
+
+
+def test_due_tag_refuses_blank_text(capsys, conn):
+    code, out, err = run(capsys, "due", "--tag", "   ")
+    assert code == 1
+    assert out == ""
+    assert "tag cannot be empty" in err
+
+
+def test_export_tag_writes_only_decisions_with_that_tag(capsys, conn):
+    db.add_decision(conn, title="client one", prediction="x", confidence=70, review_on=TODAY, tags=["client"], now=NOW)
+    db.add_decision(conn, title="hiring one", prediction="x", confidence=70, review_on=TODAY, tags=["hiring"], now=NOW)
+    code, out, err = run(capsys, "export", "--tag", "Client")
+    assert code == 0
+    assert err == ""
+    assert [row["title"] for row in csv.DictReader(io.StringIO(out))] == ["client one"]
+
+
+def test_export_tag_with_no_decisions_writes_only_the_header(capsys, conn):
+    db.add_decision(conn, title="hiring one", prediction="x", confidence=70, review_on=TODAY, tags=["hiring"], now=NOW)
+    code, out, _ = run(capsys, "export", "--tag", "client")
+    assert code == 0
+    assert list(csv.DictReader(io.StringIO(out))) == []
+    assert "title" in out.splitlines()[0]
+
+
+def test_export_tag_combines_with_graded(capsys, conn):
+    graded_id = db.add_decision(conn, title="graded client", prediction="x", confidence=70, review_on=TODAY, tags=["client"], now=NOW)
+    db.grade_decision(conn, graded_id, "right", now=NOW)
+    db.add_decision(conn, title="open client", prediction="x", confidence=70, review_on=TODAY, tags=["client"], now=NOW)
+    code, out, _ = run(capsys, "export", "--tag", "client", "--graded")
+    assert code == 0
+    assert [row["title"] for row in csv.DictReader(io.StringIO(out))] == ["graded client"]
+
+
+def test_export_tag_refuses_blank_text(capsys, conn):
+    code, out, err = run(capsys, "export", "--tag", "  ")
+    assert code == 1
+    assert out == ""
+    assert "tag cannot be empty" in err
+
+
 def test_due_json_is_an_array_of_the_decisions_due(capsys, conn):
     db.add_decision(conn, title="due today", prediction="x", confidence=70, review_on=TODAY, now=NOW)
     db.add_decision(conn, title="due tomorrow", prediction="x", confidence=70, review_on=TODAY + timedelta(days=1), now=NOW)

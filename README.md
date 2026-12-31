@@ -84,13 +84,15 @@ Changes the words or the review date of a decision. Give at least one option.
 - `--reasoning ""` clears the reasoning.
 - `--tag TEXT` replaces every tag the decision has with the ones you give. Repeat it for more. The old tags leave the decision, and each removal is kept in its tag history, which `show --json` prints. `--clear-tags` removes every tag, and it cannot be combined with `--tag`.
 
-### `due [--within WINDOW] [--quiet | --json]`
+### `due [--within WINDOW] [--tag TEXT] [--quiet | --json]`
 
 Lists ungraded decisions whose review date is today or earlier, soonest first. A review date is a reminder, not a lock: you can grade a decision at any time.
 
 `--within WINDOW` also lists the decisions whose review date falls within the next `WINDOW`, such as `7d` for the next seven days. The table starts with a `Due or coming up by` line that gives the last day of the window. Without `--within`, the output is unchanged.
 
 `--quiet` prints nothing. It exits with 1 when something is due and 0 when nothing is, so a scheduler can act on it. With `--within`, it exits with 1 when something is due or coming up in the window. See [Reminders](#reminders).
+
+`--tag TEXT` keeps only the decisions with that tag, ignoring case. It works with `--within`, `--quiet` and `--json`: with `--quiet`, the exit code only counts decisions with that tag. When none is due, the message names the tag.
 
 `--json` prints the decisions `due` lists as an array, in the same shape as `list --json`. With nothing due it prints `[]`. It cannot be combined with `--quiet`.
 
@@ -139,9 +141,9 @@ Brings a deleted decision back. Its grades and grade history come back with it, 
 
 `journal delete` prints the command to restore the decision it has just hidden. Deleted decisions are not listed by default, so the id from that output is the one to use. You can also find it with `journal list --deleted`.
 
-### `export [--open | --graded] [--out FILE] [--force]`
+### `export [--open | --graded] [--tag TEXT] [--out FILE] [--force]`
 
-Writes live decisions as CSV, with every field, the latest grade and a `tags` column at the end. A decision's tags are separated by `; `. `--open` writes only the ungraded decisions and `--graded` only the graded ones, as `list` does. Without `--out` it prints to the screen. With `--out`, the command refuses to overwrite a file that already exists unless you pass `--force`.
+Writes live decisions as CSV, with every field, the latest grade and a `tags` column at the end. A decision's tags are separated by `; `. `--open` writes only the ungraded decisions and `--graded` only the graded ones, as `list` does. `--tag TEXT` writes only the decisions with that tag, ignoring case, and combines with `--open` or `--graded`. A tag with no decisions writes just the header row. Without `--out` it prints to the screen. With `--out`, the command refuses to overwrite a file that already exists unless you pass `--force`.
 
 ```powershell
 journal export --out decisions.csv

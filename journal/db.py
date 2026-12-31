@@ -387,14 +387,21 @@ def search_decisions(conn: sqlite3.Connection, text: str) -> list[Decision]:
     ]
 
 
-def due_decisions(conn: sqlite3.Connection, today: date, horizon: date | None = None) -> list[Decision]:
-    """Ungraded live decisions whose review date is on or before the horizon (today by default), soonest first."""
+def due_decisions(
+    conn: sqlite3.Connection, today: date, horizon: date | None = None, tag: str | None = None
+) -> list[Decision]:
+    """Ungraded live decisions whose review date is on or before the horizon (today by default), soonest first.
+
+    ``tag``, if given, keeps only the decisions with that tag, ignoring case.
+    """
     cutoff = horizon or today
+    clause = "WHERE deleted_at IS NULL AND outcome IS NULL AND review_on <= ?"
+    params: tuple[str, ...] = (cutoff.isoformat(),)
+    if tag is not None:
+        clause += " AND id IN (SELECT decision_id FROM decision_tags WHERE tag = ?)"
+        params = (cutoff.isoformat(), normalize_tag(tag))
     rows = conn.execute(
-        f"SELECT {_COLUMNS} FROM decisions "
-        "WHERE deleted_at IS NULL AND outcome IS NULL AND review_on <= ? "
-        "ORDER BY review_on, id",
-        (cutoff.isoformat(),),
+        f"SELECT {_COLUMNS} FROM decisions {clause} ORDER BY review_on, id", params
     ).fetchall()
     return [_to_decision(row) for row in rows]
 

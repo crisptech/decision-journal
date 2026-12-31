@@ -267,6 +267,15 @@ def test_due_with_a_horizon_includes_decisions_coming_up(conn):
     assert [d.title for d in due] == ["due today", "in three days"]
 
 
+def test_due_can_be_filtered_by_tag(conn):
+    _add(conn, title="client due", review_on=TODAY, tags=["client"])
+    _add(conn, title="hiring due", review_on=TODAY, tags=["hiring"])
+    _add(conn, title="client later", review_on=TODAY + timedelta(days=9), tags=["client"])
+
+    due = db.due_decisions(conn, TODAY, tag="Client")
+    assert [d.title for d in due] == ["client due"]
+
+
 def test_get_missing_decision_returns_none(conn):
     assert db.get_decision(conn, 7) is None
 

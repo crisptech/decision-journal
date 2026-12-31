@@ -1,5 +1,7 @@
 ## Unreleased
 
+- `journal due --tag TEXT` and `journal export --tag TEXT` keep only the decisions with that tag, ignoring case, as `list` and `stats` already do. `due --tag` works with `--within`, `--quiet` and `--json`.
+
 ## 0.9.0 (2026-12-31)
 
 - `journal stats --by-tag` prints one row per tag: how many graded decisions carry it, the average confidence you stated and your hit rate. A verdict appears once a tag has 10 graded decisions. A decision with two tags counts under both. `journal stats --by-tag --json` prints the rows as `by_tag`.

@@ -116,6 +116,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="WINDOW",
         help="also list decisions whose review date falls within WINDOW days, such as 7d",
     )
+    due.add_argument("--tag", metavar="TEXT", help="only decisions with this tag, ignoring case")
     due_output = due.add_mutually_exclusive_group()
     due_output.add_argument(
         "--quiet",
@@ -184,6 +185,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--out", metavar="PATH", help="file to write; prints to the screen if omitted"
     )
     export.add_argument("--force", action="store_true", help="overwrite the file if it exists")
+    export.add_argument("--tag", metavar="TEXT", help="only decisions with this tag, ignoring case")
     export_state = export.add_mutually_exclusive_group()
     export_state.add_argument("--open", action="store_true", help="only decisions not yet graded")
     export_state.add_argument("--graded", action="store_true", help="only graded decisions")
@@ -314,7 +316,8 @@ def cmd_edit(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
 
 def cmd_due(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
     horizon = parse_within(args.within, today) if args.within else None
-    rows = db.due_decisions(conn, today, horizon)
+    tag = db.normalize_tag(args.tag) if args.tag is not None else None
+    rows = db.due_decisions(conn, today, horizon, tag=tag)
     if args.quiet:
         return 1 if rows else 0
     if args.json:
@@ -322,10 +325,11 @@ def cmd_due(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> 
         print(json.dumps([_decision_json(row, tags_map.get(row.id, ())) for row in rows], indent=2))
         return 0
     if not rows:
+        scope = f" with tag {tag}" if tag is not None else ""
         if horizon is None:
-            print("Nothing is due for review.")
+            print(f"Nothing is due for review{scope}.")
         else:
-            print(f"Nothing is due or coming up by {horizon.isoformat()}.")
+            print(f"Nothing is due or coming up by {horizon.isoformat()}{scope}.")
         return 0
     if horizon is not None:
         print(f"Due or coming up by {horizon.isoformat()}:")
@@ -474,7 +478,7 @@ def cmd_restore(conn: sqlite3.Connection, args: argparse.Namespace, today: date)
 
 def cmd_export(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
     status = "open" if args.open else "graded" if args.graded else "all"
-    rows = db.list_decisions(conn, status)
+    rows = db.list_decisions(conn, status, tag=args.tag)
     tags_map = db.tags_by_id(conn)
     if args.out is None:
         _write_csv(sys.stdout, rows, tags_map)
