@@ -1,5 +1,7 @@
 ## Unreleased
 
+## 0.10.0 (2026-12-31)
+
 - `journal due --tag TEXT` and `journal export --tag TEXT` keep only the decisions with that tag, ignoring case, as `list` and `stats` already do. `due --tag` works with `--within`, `--quiet` and `--json`.
 
 ## 0.9.0 (2026-12-31)
