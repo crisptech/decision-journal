@@ -1,5 +1,7 @@
 ## Unreleased
 
+## 0.11.0 (2026-12-31)
+
 - `journal tags` lists every tag on a live decision, with how many decisions carry it, how many are graded and how many are open. `journal tags --json` prints the same counts as JSON. Use it to check a tag's spelling before filtering with `--tag`.
 
 ## 0.10.0 (2026-12-31)
