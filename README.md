@@ -151,6 +151,19 @@ journal export --out decisions.csv
 
 Text that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading apostrophe, so a spreadsheet shows it as text instead of running it as a formula. Numbers and dates are not changed.
 
+### `tags [--json]`
+
+Lists every tag on a live decision, with how many decisions carry it, how many of those are graded and how many are still open. The most-used tags come first. Deleted decisions are not counted. Use it to check a tag's spelling before you filter with `--tag`.
+
+```text
+TAG     DECISIONS  GRADED  OPEN
+client  2          1       1
+hiring  1          0       1
+ops     1          0       1
+```
+
+`--json` prints the same counts as an array of objects with `tag`, `decisions`, `graded` and `open`. With no tags it prints `[]`, and the table form says `No decision has a tag yet.`
+
 ### `stats [--since WINDOW] [--tag TEXT | --by-tag] [--json]`
 
 Prints the calibration report. See [How calibration is scored](#how-calibration-is-scored). `--json` prints the same numbers as JSON. Average confidence and hit rate are in percent (74.0 means 74 percent). Deleted decisions are left out.

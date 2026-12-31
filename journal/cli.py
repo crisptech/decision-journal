@@ -207,6 +207,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     stat.set_defaults(handler=cmd_stats)
 
+    tag_list = commands.add_parser("tags", help="list every tag in use, with how many decisions carry it")
+    tag_list.add_argument("--json", action="store_true", help="print JSON instead of a table")
+    tag_list.set_defaults(handler=cmd_tags)
+
     return parser
 
 
@@ -536,6 +540,27 @@ def cmd_stats(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -
     print()
     for line in insights:
         print(line)
+    return 0
+
+
+def cmd_tags(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
+    counts = db.tag_counts(conn)
+    if args.json:
+        print(
+            json.dumps(
+                [
+                    {"tag": count.tag, "decisions": count.decisions, "graded": count.graded, "open": count.open}
+                    for count in counts
+                ],
+                indent=2,
+            )
+        )
+        return 0
+    if not counts:
+        print("No decision has a tag yet.")
+        return 0
+    rows = [[count.tag, str(count.decisions), str(count.graded), str(count.open)] for count in counts]
+    print(_format_table(["TAG", "DECISIONS", "GRADED", "OPEN"], rows))
     return 0
 
 

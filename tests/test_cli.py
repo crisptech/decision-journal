@@ -1157,6 +1157,53 @@ def test_stats_by_tag_respects_the_window(capsys, conn):
     assert "ops" in out
 
 
+def test_tags_lists_each_tag_with_its_counts(capsys, conn):
+    _seed_by_tag(conn)
+    code, out, err = run(capsys, "tags")
+    assert code == 0
+    assert err == ""
+    lines = out.splitlines()
+    client = next(line for line in lines if line.startswith("client"))
+    hiring = next(line for line in lines if line.startswith("hiring"))
+    assert lines.index(client) < lines.index(hiring)
+    assert client.split()[1:] == ["10", "10", "0"]
+    assert hiring.split()[1:] == ["2", "2", "0"]
+
+
+def test_tags_counts_graded_and_open_and_skips_deleted(capsys, conn):
+    graded = db.add_decision(conn, title="graded", prediction="x", confidence=70, review_on=TODAY, tags=["client"], now=NOW)
+    db.grade_decision(conn, graded, "right", now=NOW)
+    db.add_decision(conn, title="open", prediction="x", confidence=70, review_on=TODAY, tags=["client", "ops"], now=NOW)
+    gone = db.add_decision(conn, title="gone", prediction="x", confidence=70, review_on=TODAY, tags=["archive"], now=NOW)
+    db.delete_decision(conn, gone, now=NOW)
+    code, out, _ = run(capsys, "tags")
+    assert code == 0
+    lines = out.splitlines()
+    client = next(line for line in lines if line.startswith("client"))
+    ops = next(line for line in lines if line.startswith("ops"))
+    assert client.split()[1:] == ["2", "1", "1"]
+    assert ops.split()[1:] == ["1", "0", "1"]
+    assert not any(line.startswith("archive") for line in lines)
+
+
+def test_tags_json_lists_the_counts(capsys, conn):
+    _seed_by_tag(conn)
+    code, out, _ = run(capsys, "tags", "--json")
+    assert code == 0
+    rows = {row["tag"]: row for row in json.loads(out)}
+    assert rows["client"] == {"tag": "client", "decisions": 10, "graded": 10, "open": 0}
+    assert rows["hiring"] == {"tag": "hiring", "decisions": 2, "graded": 2, "open": 0}
+
+
+def test_tags_says_when_no_decision_has_a_tag(capsys, conn):
+    seed(conn, [(70, "right")])
+    code, out, _ = run(capsys, "tags")
+    assert code == 0
+    assert out.strip() == "No decision has a tag yet."
+    code, out, _ = run(capsys, "tags", "--json")
+    assert json.loads(out) == []
+
+
 def test_no_command_is_a_usage_error(capsys):
     code, _, err = run(capsys)
     assert code == 2

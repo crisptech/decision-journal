@@ -267,6 +267,31 @@ def test_due_with_a_horizon_includes_decisions_coming_up(conn):
     assert [d.title for d in due] == ["due today", "in three days"]
 
 
+def test_tag_counts_counts_live_decisions_and_their_grades(conn):
+    shared = _add(conn, title="shared", review_on=TODAY, tags=["client", "hiring"])
+    db.grade_decision(conn, shared, "right", now=NOW)
+    _add(conn, title="client open", review_on=TODAY, tags=["client"])
+    gone = _add(conn, title="gone", review_on=TODAY, tags=["archive"])
+    db.delete_decision(conn, gone, now=NOW)
+
+    counts = {count.tag: count for count in db.tag_counts(conn)}
+    assert (counts["client"].decisions, counts["client"].graded, counts["client"].open) == (2, 1, 1)
+    assert (counts["hiring"].decisions, counts["hiring"].graded, counts["hiring"].open) == (1, 1, 0)
+    assert "archive" not in counts
+
+
+def test_tag_counts_is_sorted_by_decisions_then_name(conn):
+    _add(conn, title="hiring", review_on=TODAY, tags=["hiring"])
+    _add(conn, title="client a", review_on=TODAY, tags=["client"])
+    _add(conn, title="client b", review_on=TODAY, tags=["client"])
+    assert [count.tag for count in db.tag_counts(conn)] == ["client", "hiring"]
+
+
+def test_tag_counts_is_empty_when_no_decision_has_a_tag(conn):
+    _add(conn, title="untagged", review_on=TODAY)
+    assert db.tag_counts(conn) == []
+
+
 def test_due_can_be_filtered_by_tag(conn):
     _add(conn, title="client due", review_on=TODAY, tags=["client"])
     _add(conn, title="hiring due", review_on=TODAY, tags=["hiring"])

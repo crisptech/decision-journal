@@ -104,6 +104,17 @@ class TagEvent:
     changed_at: str
 
 
+@dataclass(frozen=True)
+class TagCount:
+    tag: str
+    decisions: int  # live decisions carrying the tag
+    graded: int  # of those, how many have a grade
+
+    @property
+    def open(self) -> int:
+        return self.decisions - self.graded
+
+
 def default_journal_dir() -> Path:
     """The folder used when DECISION_JOURNAL_DIR is not set."""
     return _data_root() / "DecisionJournal"
@@ -327,6 +338,20 @@ def tags_by_id(conn: sqlite3.Connection) -> dict[int, tuple[str, ...]]:
     ):
         found.setdefault(decision_id, []).append(tag)
     return {decision_id: tuple(tags) for decision_id, tags in found.items()}
+
+
+def tag_counts(conn: sqlite3.Connection) -> list[TagCount]:
+    """Every tag on a live decision, with how many live decisions carry it and how many are graded.
+
+    Most-used first, then by name. Deleted decisions are left out.
+    """
+    rows = conn.execute(
+        "SELECT t.tag, COUNT(*), SUM(d.outcome IS NOT NULL) "
+        "FROM decision_tags AS t JOIN decisions AS d ON d.id = t.decision_id "
+        "WHERE d.deleted_at IS NULL "
+        "GROUP BY t.tag ORDER BY COUNT(*) DESC, t.tag"
+    ).fetchall()
+    return [TagCount(tag=tag, decisions=total, graded=graded or 0) for tag, total, graded in rows]
 
 
 def tag_history(conn: sqlite3.Connection, decision_id: int) -> list[TagEvent]:
