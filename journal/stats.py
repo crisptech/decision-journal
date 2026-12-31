@@ -125,6 +125,30 @@ def summarize(pairs: Iterable[tuple[int, str]]) -> Calibration:
     )
 
 
+@dataclass(frozen=True)
+class TagSummary:
+    tag: str
+    graded: int
+    avg_confidence: float  # percent, e.g. 74.0
+    hit_rate: float  # percent, e.g. 30.0
+    verdict: str
+
+
+def tag_summary(tag: str, pairs: Iterable[tuple[int, str]]) -> TagSummary:
+    """Count, average stated confidence and hit rate for one tag's graded decisions.
+
+    The verdict waits until a tag has MIN_GRADED graded decisions; before that it is TOO_FEW.
+    """
+    rows = list(pairs)
+    n = len(rows)
+    if n == 0:
+        raise ValueError(f"tag {tag!r} has no graded decisions")
+    avg = Fraction(sum(confidence for confidence, _ in rows), n)
+    hit = Fraction(100) * sum((score_for(outcome) for _, outcome in rows), Fraction(0)) / n
+    verdict = verdict_for(n, avg, hit) if n >= MIN_GRADED else TOO_FEW
+    return TagSummary(tag=tag, graded=n, avg_confidence=float(avg), hit_rate=float(hit), verdict=verdict)
+
+
 def _pct(value: float) -> str:
     return f"{value:.1f}%"
 

@@ -999,6 +999,82 @@ def test_stats_tag_refuses_blank_text(capsys, conn):
     assert "tag cannot be empty" in err
 
 
+def _graded_with_tags(conn, title, confidence, outcome, tags, when=NOW):
+    decision_id = db.add_decision(
+        conn, title=title, prediction="x", confidence=confidence, review_on=TODAY, tags=tags or None, now=when
+    )
+    db.grade_decision(conn, decision_id, outcome, now=when)
+    return decision_id
+
+
+def _seed_by_tag(conn):
+    """client: one shared right at 70 and nine wrong at 80, so 10 graded.
+    hiring: the shared decision and one partly at 60, so 2 graded.
+    One untagged right at 70. Twelve graded in all."""
+    _graded_with_tags(conn, "shared", 70, "right", ["client", "hiring"])
+    for index in range(9):
+        _graded_with_tags(conn, f"client {index}", 80, "wrong", ["client"])
+    _graded_with_tags(conn, "hiring only", 60, "partly", ["hiring"])
+    _graded_with_tags(conn, "untagged", 70, "right", [])
+
+
+def test_stats_by_tag_lists_each_tag_with_its_counts(capsys, conn):
+    _seed_by_tag(conn)
+    code, out, err = run(capsys, "stats", "--by-tag")
+    assert code == 0
+    assert err == ""
+    assert "Graded decisions: 12" in out
+    assert "Graded without a tag: 1" in out
+    lines = out.splitlines()
+    client = next(line for line in lines if line.startswith("client"))
+    hiring = next(line for line in lines if line.startswith("hiring"))
+    assert lines.index(client) < lines.index(hiring)
+    assert client.split()[1] == "10"
+    assert "79.0%" in client and "10.0%" in client and "overconfident" in client
+    assert hiring.split()[1] == "2"
+    assert "65.0%" in hiring and "75.0%" in hiring and "too few to judge" in hiring
+
+
+def test_stats_by_tag_json_lists_the_rows(capsys, conn):
+    _seed_by_tag(conn)
+    code, out, _ = run(capsys, "stats", "--by-tag", "--json")
+    assert code == 0
+    body = json.loads(out)
+    assert body["graded"] == 12
+    assert body["untagged"] == 1
+    by_tag = {row["tag"]: row for row in body["by_tag"]}
+    assert by_tag["client"]["graded"] == 10
+    assert by_tag["client"]["verdict"] == "overconfident"
+    assert by_tag["hiring"]["graded"] == 2
+    assert by_tag["hiring"]["verdict"] == "too few to judge"
+
+
+def test_stats_by_tag_refuses_a_tag_filter(capsys, conn):
+    _seed_by_tag(conn)
+    code, out, err = run(capsys, "stats", "--by-tag", "--tag", "client")
+    assert code == 2
+    assert out == ""
+    assert "not allowed with" in err
+
+
+def test_stats_by_tag_says_when_nothing_is_tagged(capsys, conn):
+    seed(conn, [(70, "right")])
+    code, out, _ = run(capsys, "stats", "--by-tag")
+    assert code == 0
+    assert "No graded decision has a tag yet." in out
+    assert "Graded without a tag: 1" in out
+
+
+def test_stats_by_tag_respects_the_window(capsys, conn):
+    _graded_with_tags(conn, "old", 70, "right", ["archive"], when=datetime(2026, 9, 1, 9, 30, tzinfo=timezone.utc))
+    _graded_with_tags(conn, "recent", 70, "right", ["ops"])
+    code, out, _ = run(capsys, "stats", "--by-tag", "--since", "30d")
+    assert code == 0
+    assert "Graded decisions: 1" in out
+    assert "archive" not in out
+    assert "ops" in out
+
+
 def test_no_command_is_a_usage_error(capsys):
     code, _, err = run(capsys)
     assert code == 2

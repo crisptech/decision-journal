@@ -196,7 +196,13 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="WINDOW",
         help="only count decisions graded since WINDOW, such as 90d or 2026-09-01",
     )
-    stat.add_argument("--tag", metavar="TEXT", help="only count decisions with this tag, ignoring case")
+    scope = stat.add_mutually_exclusive_group()
+    scope.add_argument("--tag", metavar="TEXT", help="only count decisions with this tag, ignoring case")
+    scope.add_argument(
+        "--by-tag",
+        action="store_true",
+        help="one row per tag: graded count, average stated confidence and hit rate",
+    )
     stat.set_defaults(handler=cmd_stats)
 
     return parser
@@ -485,6 +491,8 @@ def cmd_export(conn: sqlite3.Connection, args: argparse.Namespace, today: date) 
 
 def cmd_stats(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
     since = parse_since(args.since, args.utc_today) if args.since else None
+    if args.by_tag:
+        return _stats_by_tag(conn, args.json, since)
     tag = db.normalize_tag(args.tag) if args.tag is not None else None
     graded = db.list_decisions(conn, "graded", tag=tag)
     if since is not None:
@@ -579,6 +587,80 @@ def _stats_json(
             for bucket in calibration.buckets
         ],
         "insights": insights,
+    }
+
+
+def _stats_by_tag(conn: sqlite3.Connection, as_json: bool, since: date | None) -> int:
+    graded = db.list_decisions(conn, "graded")
+    if since is not None:
+        graded = [row for row in graded if _graded_on(row) >= since]
+    summaries, untagged = _tag_summaries(graded, db.tags_by_id(conn))
+
+    if as_json:
+        print(json.dumps(_by_tag_json(summaries, untagged, since, len(graded)), indent=2))
+        return 0
+
+    if since is not None:
+        print(f"Window: graded since {since.isoformat()}")
+    print(f"Graded decisions: {len(graded)}")
+    if summaries:
+        rows = [
+            [
+                summary.tag,
+                str(summary.graded),
+                _pct_or_dash(summary.avg_confidence),
+                _pct_or_dash(summary.hit_rate),
+                summary.verdict,
+            ]
+            for summary in summaries
+        ]
+        print()
+        print(_format_table(["TAG", "GRADED", "AVG STATED", "HIT RATE", "VERDICT"], rows))
+        print()
+        print("A decision with two tags counts under each of them.")
+        print("Hit rate counts right as 1, partly as 0.5 and wrong as 0.")
+        print(f"A verdict needs at least {stats.MIN_GRADED} graded decisions for the tag.")
+    else:
+        print("No graded decision has a tag yet.")
+    print(f"Graded without a tag: {untagged} (left out of the table)")
+    return 0
+
+
+def _tag_summaries(
+    graded: list[db.Decision], tags: dict[int, tuple[str, ...]]
+) -> tuple[list[stats.TagSummary], int]:
+    """One summary per tag, most-graded first, and how many graded decisions have no tag."""
+    groups: dict[str, list[tuple[int, str]]] = {}
+    untagged = 0
+    for row in graded:
+        row_tags = tags.get(row.id, ())
+        if not row_tags:
+            untagged += 1
+        for tag in row_tags:
+            groups.setdefault(tag, []).append((row.confidence, row.outcome))
+    summaries = [stats.tag_summary(tag, pairs) for tag, pairs in groups.items()]
+    summaries.sort(key=lambda summary: (-summary.graded, summary.tag))
+    return summaries, untagged
+
+
+def _by_tag_json(
+    summaries: list[stats.TagSummary], untagged: int, since: date | None, graded: int
+) -> dict[str, Any]:
+    return {
+        "graded": graded,
+        "since": since.isoformat() if since else None,
+        "untagged": untagged,
+        "min_graded": stats.MIN_GRADED,
+        "by_tag": [
+            {
+                "tag": summary.tag,
+                "graded": summary.graded,
+                "avg_confidence": summary.avg_confidence,
+                "hit_rate": summary.hit_rate,
+                "verdict": summary.verdict,
+            }
+            for summary in summaries
+        ],
     }
 
 

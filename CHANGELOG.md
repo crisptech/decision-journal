@@ -1,5 +1,7 @@
 ## Unreleased
 
+- `journal stats --by-tag` prints one row per tag: how many graded decisions carry it, the average confidence you stated and your hit rate. A verdict appears once a tag has 10 graded decisions. A decision with two tags counts under both. `journal stats --by-tag --json` prints the rows as `by_tag`.
+
 ## 0.8.0 (2026-12-31)
 
 - `journal stats --tag TEXT` counts only the graded decisions with that tag, ignoring case, and prints a `Tag:` line. `journal stats --json` gains a `tag` field, which is `null` without a tag filter.
