@@ -1,5 +1,7 @@
 ## Unreleased
 
+## 0.8.0 (2026-12-31)
+
 - `journal stats --tag TEXT` counts only the graded decisions with that tag, ignoring case, and prints a `Tag:` line. `journal stats --json` gains a `tag` field, which is `null` without a tag filter.
 - `journal find TEXT` also matches tag names, so `find client` finds a decision tagged `client` even when its title does not say so.
 - Tag changes are kept in a new `tag_history` table. Each tag a decision gains or loses is recorded, so `edit --tag` keeps a record of the tags it replaces. This includes the tags a decision is created with. `journal show ID --json` prints them as `tag_history`. The text `show` output does not change.
