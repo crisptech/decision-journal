@@ -176,13 +176,13 @@ ops     1          0       1
 
 ### `stats [--since WINDOW] [--tag TEXT | --by-tag] [--json]`
 
-Prints the calibration report. See [How calibration is scored](#how-calibration-is-scored). `--json` prints the same numbers as JSON. Average confidence and hit rate are in percent (74.0 means 74 percent). Deleted decisions are left out.
+Prints the calibration report. See [How calibration is scored](#how-calibration-is-scored). `--json` prints the same numbers as JSON. Average confidence and hit rate are in percent (74.0 means 74 percent). Deleted decisions are left out. When some of the left-out decisions were graded, `stats` says how many in a line under `Graded decisions`: `Deleted and graded, so left out: K (journal list --deleted shows them)`. That line appears only when K is above 0. `--json` adds a `deleted_graded` field, which is 0 when none were deleted.
 
 `--since WINDOW` counts only the decisions whose latest grade falls inside the window, and prints a `Window:` line above the count. `WINDOW` is a number of days with `d`, such as `90d` for the last 90 days, or a date such as `2026-09-01`. It cannot be in the future. Without `--since`, `stats` covers every graded decision. `--json` adds a `since` field, which is `null` when there is no window.
 
-`--tag TEXT` counts only the graded decisions with that tag, ignoring case, and prints a `Tag:` line above the count. It works with `--since`. `--json` adds a `tag` field, which is `null` when there is no tag filter.
+`--tag TEXT` counts only the graded decisions with that tag, ignoring case, and prints a `Tag:` line above the count. It works with `--since`, and the deleted line counts only the deleted decisions with that tag. `--json` adds a `tag` field, which is `null` when there is no tag filter.
 
-`--by-tag` prints one row per tag among the graded decisions: the tag, how many graded decisions carry it, the average stated confidence and the hit rate. Rows are sorted by how many decisions they count, then by tag name. A decision with two tags counts under both. Graded decisions with no tag are left out of the table, and a line below it says how many there are. A verdict appears only once a tag has 10 graded decisions; before that its row says `too few to judge`. `--by-tag` works with `--since`, but it cannot be combined with `--tag`. `--json` prints the rows as a `by_tag` array, with an `untagged` count for the graded decisions left out.
+`--by-tag` prints one row per tag among the graded decisions: the tag, how many graded decisions carry it, the average stated confidence and the hit rate. Rows are sorted by how many decisions they count, then by tag name. A decision with two tags counts under both. Graded decisions with no tag are left out of the table, and a line below it says how many there are. A verdict appears only once a tag has 10 graded decisions; before that its row says `too few to judge`. `--by-tag` works with `--since`, but it cannot be combined with `--tag`. `--json` prints the rows as a `by_tag` array, with an `untagged` count for the graded decisions left out. `--by-tag` also prints the deleted line, counted across all tags, and its JSON has a `deleted_graded` field.
 
 Example, from a scratch journal with ten graded decisions:
 
@@ -271,7 +271,7 @@ Worked example. Five decisions fall in the 70-79 band with stated confidences 70
 - **Calibration is not skill.** Saying 60 percent on coin flips is well calibrated and still useless. The report checks whether your numbers match outcomes. It does not check whether you chose well, or whether you chose things worth deciding.
 - **Your own grading.** You decide whether an outcome was right, partly or wrong, often with the result already known. Grades can drift toward what you hoped for.
 - **Regrading.** A changed grade changes the numbers. A regrade that makes a bad result look better moves the calibration too. `show` keeps every grade, so the change is visible.
-- **Deleting.** A deleted decision leaves the calibration until it is restored. Deleting the ones that went badly makes the numbers look better than they are.
+- **Deleting.** A deleted decision leaves the calibration until it is restored. Deleting the ones that went badly makes the numbers look better than they are. `stats` prints how many graded decisions it has left out, so check that line before you trust the numbers.
 - **Selection.** You choose what to record. Leaving out the decisions that went badly makes the numbers look better, and so does logging only the decisions you were sure about.
 - **Early grades.** Grading before the outcome has fully played out treats partial results as final.
 - **Brier numbers do not compare across people.** The score depends on which decisions were logged and how hard they were.

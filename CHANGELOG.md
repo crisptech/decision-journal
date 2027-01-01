@@ -1,5 +1,7 @@
 ## Unreleased
 
+- `journal stats` (and `stats --by-tag`) now says how many graded decisions are deleted and so left out, in a line under `Graded decisions`. The line appears only when there are some. `stats --json` adds a `deleted_graded` count, 0 when there are none.
+
 ## 0.12.0 (2026-12-31)
 
 - `journal dump [--out FILE] [--force]` writes every decision as JSON, deleted ones included, with its grades, tags and their history. Unlike `export`, nothing is left out. It is a readable copy and does not import anything.

@@ -534,9 +534,10 @@ def cmd_stats(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -
     pairs = [(row.confidence, row.outcome) for row in graded]
     calibration = stats.summarize(pairs)
     insights = stats.insight_lines(calibration)
+    deleted = _deleted_graded(conn, tag, since)
 
     if args.json:
-        print(json.dumps(_stats_json(calibration, insights, since, tag), indent=2))
+        print(json.dumps(_stats_json(calibration, insights, since, tag, deleted), indent=2))
         return 0
 
     if since is not None:
@@ -544,6 +545,8 @@ def cmd_stats(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -
     if tag is not None:
         print(f"Tag: {tag}")
     print(f"Graded decisions: {calibration.graded}")
+    if deleted:
+        print(f"Deleted and graded, so left out: {deleted} (journal list --deleted shows them)")
     if not calibration.ready:
         print(f"Grade at least {stats.MIN_GRADED} decisions to see calibration.")
         return 0
@@ -590,6 +593,14 @@ def cmd_tags(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
     return 0
 
 
+def _deleted_graded(conn: sqlite3.Connection, tag: str | None, since: date | None) -> int:
+    """Graded decisions that are deleted, so stats leaves them out. Same tag and window as stats."""
+    rows = [row for row in db.list_decisions(conn, "deleted", tag=tag) if row.outcome is not None]
+    if since is not None:
+        rows = [row for row in rows if _graded_on(row) >= since]
+    return len(rows)
+
+
 def _write_csv(stream: TextIO, rows: list[db.Decision], tags: dict[int, tuple[str, ...]]) -> None:
     fieldnames = [field.name for field in dataclasses.fields(db.Decision)]
     writer = csv.writer(stream, lineterminator="\n")
@@ -629,10 +640,15 @@ def _graded_on(row: db.Decision) -> date:
 
 
 def _stats_json(
-    calibration: stats.Calibration, insights: list[str], since: date | None, tag: str | None
+    calibration: stats.Calibration,
+    insights: list[str],
+    since: date | None,
+    tag: str | None,
+    deleted_graded: int,
 ) -> dict[str, Any]:
     return {
         "graded": calibration.graded,
+        "deleted_graded": deleted_graded,
         "since": since.isoformat() if since else None,
         "tag": tag,
         "min_graded": stats.MIN_GRADED,
@@ -657,14 +673,17 @@ def _stats_by_tag(conn: sqlite3.Connection, as_json: bool, since: date | None) -
     if since is not None:
         graded = [row for row in graded if _graded_on(row) >= since]
     summaries, untagged = _tag_summaries(graded, db.tags_by_id(conn))
+    deleted = _deleted_graded(conn, None, since)
 
     if as_json:
-        print(json.dumps(_by_tag_json(summaries, untagged, since, len(graded)), indent=2))
+        print(json.dumps(_by_tag_json(summaries, untagged, since, len(graded), deleted), indent=2))
         return 0
 
     if since is not None:
         print(f"Window: graded since {since.isoformat()}")
     print(f"Graded decisions: {len(graded)}")
+    if deleted:
+        print(f"Deleted and graded, so left out: {deleted} (journal list --deleted shows them)")
     if summaries:
         rows = [
             [
@@ -706,10 +725,15 @@ def _tag_summaries(
 
 
 def _by_tag_json(
-    summaries: list[stats.TagSummary], untagged: int, since: date | None, graded: int
+    summaries: list[stats.TagSummary],
+    untagged: int,
+    since: date | None,
+    graded: int,
+    deleted_graded: int,
 ) -> dict[str, Any]:
     return {
         "graded": graded,
+        "deleted_graded": deleted_graded,
         "since": since.isoformat() if since else None,
         "untagged": untagged,
         "min_graded": stats.MIN_GRADED,

@@ -1057,6 +1057,7 @@ def test_stats_json_below_the_gate(capsys, conn):
     data = json.loads(out)
     assert data == {
         "graded": 3,
+        "deleted_graded": 0,
         "since": None,
         "tag": None,
         "min_graded": 10,
@@ -1137,6 +1138,65 @@ def test_stats_tag_refuses_blank_text(capsys, conn):
     assert code == 1
     assert out == ""
     assert "tag cannot be empty" in err
+
+
+def test_stats_says_how_many_deleted_graded_decisions_it_left_out(capsys, conn):
+    ids = seed(conn, [(70, "right"), (60, "wrong")])
+    db.delete_decision(conn, ids[1], now=NOW)
+    code, out, err = run(capsys, "stats")
+    assert code == 0
+    assert err == ""
+    assert "Graded decisions: 1" in out
+    assert "Deleted and graded, so left out: 1 (journal list --deleted shows them)" in out
+
+
+def test_stats_json_counts_deleted_graded_decisions(capsys, conn):
+    ids = seed(conn, [(70, "right"), (60, "wrong")])
+    db.delete_decision(conn, ids[1], now=NOW)
+    code, out, _ = run(capsys, "stats", "--json")
+    assert code == 0
+    assert json.loads(out)["deleted_graded"] == 1
+
+
+def test_stats_has_no_deleted_line_when_nothing_is_deleted(capsys, conn):
+    seed(conn, [(70, "right")])
+    code, out, _ = run(capsys, "stats")
+    assert "Deleted and graded" not in out
+    code, out, _ = run(capsys, "stats", "--json")
+    assert json.loads(out)["deleted_graded"] == 0
+
+
+def test_stats_deleted_count_follows_the_tag_filter(capsys, conn):
+    _graded_with_tags(conn, "kept", 70, "right", ["client"])
+    gone_client = _graded_with_tags(conn, "gone client", 60, "wrong", ["client"])
+    gone_other = _graded_with_tags(conn, "gone other", 60, "wrong", ["archive"])
+    db.delete_decision(conn, gone_client, now=NOW)
+    db.delete_decision(conn, gone_other, now=NOW)
+    code, out, _ = run(capsys, "stats", "--tag", "client")
+    assert "Deleted and graded, so left out: 1" in out
+    code, out, _ = run(capsys, "stats", "--tag", "hiring")
+    assert "Deleted and graded" not in out
+
+
+def test_stats_deleted_count_respects_the_window(capsys, conn):
+    old = _graded_with_tags(conn, "old", 60, "wrong", [], when=NOW - timedelta(days=120))
+    recent = _graded_with_tags(conn, "recent", 60, "wrong", [], when=NOW)
+    db.delete_decision(conn, old, now=NOW)
+    db.delete_decision(conn, recent, now=NOW)
+    code, out, _ = run(capsys, "stats", "--since", "90d")
+    assert code == 0
+    assert "Deleted and graded, so left out: 1" in out
+
+
+def test_stats_by_tag_counts_deleted_graded_decisions(capsys, conn):
+    _seed_by_tag(conn)
+    gone = _graded_with_tags(conn, "gone", 50, "wrong", ["client"])
+    db.delete_decision(conn, gone, now=NOW)
+    code, out, _ = run(capsys, "stats", "--by-tag")
+    assert code == 0
+    assert "Deleted and graded, so left out: 1" in out
+    code, out, _ = run(capsys, "stats", "--by-tag", "--json")
+    assert json.loads(out)["deleted_graded"] == 1
 
 
 def _graded_with_tags(conn, title, confidence, outcome, tags, when=NOW):
