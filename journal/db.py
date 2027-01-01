@@ -340,6 +340,15 @@ def tags_by_id(conn: sqlite3.Connection) -> dict[int, tuple[str, ...]]:
     return {decision_id: tuple(tags) for decision_id, tags in found.items()}
 
 
+def dump_decisions(conn: sqlite3.Connection) -> list[tuple[Decision, str | None]]:
+    """Every decision, live and deleted, oldest first, each with its deleted_at (None when live)."""
+    rows = conn.execute(f"SELECT {_COLUMNS}, deleted_at FROM decisions ORDER BY id").fetchall()
+    return [
+        (Decision(**{key: row[key] for key in row.keys() if key != "deleted_at"}), row["deleted_at"])
+        for row in rows
+    ]
+
+
 def tag_counts(conn: sqlite3.Connection) -> list[TagCount]:
     """Every tag on a live decision, with how many live decisions carry it and how many are graded.
 

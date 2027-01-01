@@ -180,6 +180,13 @@ def build_parser() -> argparse.ArgumentParser:
     restore.add_argument("id", type=int, help="id of a deleted decision")
     restore.set_defaults(handler=cmd_restore)
 
+    dump = commands.add_parser(
+        "dump", help="write every decision as JSON, deleted ones included, with its grades and tags"
+    )
+    dump.add_argument("--out", metavar="PATH", help="file to write; prints to the screen if omitted")
+    dump.add_argument("--force", action="store_true", help="overwrite the file if it exists")
+    dump.set_defaults(handler=cmd_dump)
+
     export = commands.add_parser("export", help="write live decisions to CSV")
     export.add_argument(
         "--out", metavar="PATH", help="file to write; prints to the screen if omitted"
@@ -431,14 +438,7 @@ def cmd_show(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
     if decision is None:
         raise db.missing_decision(args.id)
     if args.json:
-        body = _decision_json(decision, db.tags_of(conn, decision.id))
-        body["grade_history"] = [
-            dataclasses.asdict(event) for event in db.grade_history(conn, decision.id)
-        ]
-        body["tag_history"] = [
-            dataclasses.asdict(event) for event in db.tag_history(conn, decision.id)
-        ]
-        print(json.dumps(body, indent=2))
+        print(json.dumps(_decision_with_history(conn, decision), indent=2))
         return 0
     fields = [
         ("Title", decision.title),
@@ -494,6 +494,32 @@ def cmd_export(conn: sqlite3.Connection, args: argparse.Namespace, today: date) 
         _write_csv(handle, rows, tags_map)
     noun = "decision" if len(rows) == 1 else "decisions"
     print(f"Exported {len(rows)} {noun} to {path}")
+    return 0
+
+
+def cmd_dump(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
+    decisions = []
+    for decision, deleted_at in db.dump_decisions(conn):
+        body = _decision_with_history(conn, decision)
+        body["deleted_at"] = deleted_at
+        decisions.append(body)
+    text = json.dumps(
+        {
+            "format": "decision-journal-dump",
+            "schema_version": db.SCHEMA_VERSION,
+            "decisions": decisions,
+        },
+        indent=2,
+    )
+    if args.out is None:
+        print(text)
+        return 0
+    path = Path(args.out)
+    if path.exists() and not args.force:
+        raise JournalError(f"{path} already exists; use --force to overwrite it")
+    path.write_text(text + "\n", encoding="utf-8")
+    noun = "decision" if len(decisions) == 1 else "decisions"
+    print(f"Dumped {len(decisions)} {noun} to {path}")
     return 0
 
 
@@ -577,6 +603,13 @@ def _write_csv(stream: TextIO, rows: list[db.Decision], tags: dict[int, tuple[st
 
 def _decision_json(row: db.Decision, tags: tuple[str, ...]) -> dict[str, Any]:
     return {**dataclasses.asdict(row), "tags": list(tags)}
+
+
+def _decision_with_history(conn: sqlite3.Connection, decision: db.Decision) -> dict[str, Any]:
+    body = _decision_json(decision, db.tags_of(conn, decision.id))
+    body["grade_history"] = [dataclasses.asdict(event) for event in db.grade_history(conn, decision.id)]
+    body["tag_history"] = [dataclasses.asdict(event) for event in db.tag_history(conn, decision.id)]
+    return body
 
 
 def _csv_safe(value: object) -> object:

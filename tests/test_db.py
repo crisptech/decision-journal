@@ -720,6 +720,19 @@ def test_deleted_decisions_cannot_be_graded_or_edited(conn):
     assert conn.execute("SELECT COUNT(*) FROM grade_history").fetchone()[0] == 0
 
 
+def test_dump_decisions_includes_deleted_ones_with_their_deleted_at(conn):
+    live = _add(conn, title="live", review_on=TODAY)
+    gone = _add(conn, title="gone", review_on=TODAY)
+    db.delete_decision(conn, gone, now=NOW)
+
+    rows = db.dump_decisions(conn)
+    assert [(decision.id, deleted_at is None) for decision, deleted_at in rows] == [
+        (live, True),
+        (gone, False),
+    ]
+    assert rows[1][0].title == "gone"
+
+
 def test_restore_brings_the_decision_back_with_its_grades(conn):
     _add(conn, title="back")
     db.grade_decision(conn, 1, "right", now=NOW)

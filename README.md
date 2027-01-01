@@ -151,6 +151,16 @@ journal export --out decisions.csv
 
 Text that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading apostrophe, so a spreadsheet shows it as text instead of running it as a formula. Numbers and dates are not changed.
 
+### `dump [--out FILE] [--force]`
+
+Writes every decision as JSON: the fields `show --json` prints, plus `deleted_at` (null for a live decision), the full `grade_history` and `tag_history`. Deleted decisions are included, so this is the one command that writes everything the journal holds. The output is one object with `format` (`decision-journal-dump`), `schema_version` and `decisions`, sorted by id. Without `--out` it prints to the screen. With `--out`, the command refuses to overwrite a file that already exists unless you pass `--force`.
+
+```powershell
+journal dump --out journal-dump.json
+```
+
+A dump is a copy you can read with any tool. It does not import anything, so `dump` is not a way to restore a journal.
+
 ### `tags [--json]`
 
 Lists every tag on a live decision, with how many decisions carry it, how many of those are graded and how many are still open. The most-used tags come first. Deleted decisions are not counted. Use it to check a tag's spelling before you filter with `--tag`.
@@ -231,7 +241,7 @@ journal add "Trial decision" --expect "it works" --confidence 60
 
 The file records its schema version in SQLite's `user_version` (currently 4). A file written by a newer version of the tool is refused rather than changed. To back up, copy `journal.db` while no command is running.
 
-**Upgrading.** The first time this version opens a version 1, 2 or 3 file (written by 0.1.0, by 0.2.0 through 0.6.0, or by 0.7.0 and 0.7.1), it upgrades the file in place and keeps every decision, grade, grade note and tag. Tag changes made before the upgrade are not in the tag history. Versions before this one cannot open the upgraded file, so copy `journal.db` first if you might go back.
+**Upgrading.** The first time this version opens a version 1, 2 or 3 file (written by 0.1.0, by 0.2.0 through 0.6.0, or by 0.7.0 and 0.7.1), it upgrades the file in place and keeps every decision, grade, grade note and tag. Tag changes made before the upgrade are not in the tag history. Versions before this one cannot open the upgraded file, so copy `journal.db` first if you might go back. Before you upgrade, you can also run `journal dump --out journal-dump.json` to keep a JSON copy of everything, deleted decisions included, that any tool can read.
 
 ## How calibration is scored
 

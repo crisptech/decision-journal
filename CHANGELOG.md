@@ -1,5 +1,7 @@
 ## Unreleased
 
+- `journal dump [--out FILE] [--force]` writes every decision as JSON, deleted ones included, with its grades, tags and their history. Unlike `export`, nothing is left out. It is a readable copy and does not import anything.
+
 ## 0.11.0 (2026-12-31)
 
 - `journal tags` lists every tag on a live decision, with how many decisions carry it, how many are graded and how many are open. `journal tags --json` prints the same counts as JSON. Use it to check a tag's spelling before filtering with `--tag`.

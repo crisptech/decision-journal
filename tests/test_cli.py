@@ -765,6 +765,64 @@ def test_show_json_is_one_decision_with_its_grade_history(capsys, conn):
     assert body["grade_history"][1]["outcome_note"] == "slow start"
 
 
+def test_dump_has_every_decision_with_its_history(capsys, conn):
+    kept = db.add_decision(
+        conn, title="kept", prediction="it happens", confidence=70, review_on=TODAY, tags=["client"], now=NOW
+    )
+    db.grade_decision(conn, kept, "right", now=NOW)
+    db.grade_decision(conn, kept, "partly", note="slow start", now=NOW)
+    db.set_tags(conn, kept, ["client", "ops"], now=NOW)
+    gone = db.add_decision(
+        conn, title="gone", prediction="it happens", confidence=60, review_on=TODAY, tags=["archive"], now=NOW
+    )
+    db.delete_decision(conn, gone, now=NOW)
+
+    code, out, err = run(capsys, "dump")
+    assert code == 0
+    assert err == ""
+    body = json.loads(out)
+    assert body["format"] == "decision-journal-dump"
+    assert body["schema_version"] == db.SCHEMA_VERSION
+    first, second = body["decisions"]
+    assert (first["id"], second["id"]) == (kept, gone)
+    assert first["outcome"] == "partly" and first["deleted_at"] is None
+    assert first["tags"] == ["client", "ops"]
+    assert [event["outcome"] for event in first["grade_history"]] == ["right", "partly"]
+    assert first["grade_history"][1]["outcome_note"] == "slow start"
+    assert sorted((event["tag"], event["action"]) for event in first["tag_history"]) == [
+        ("client", "added"),
+        ("ops", "added"),
+    ]
+    assert second["deleted_at"] is not None and second["tags"] == ["archive"]
+
+
+def test_dump_of_an_empty_journal_has_no_decisions(capsys, conn):
+    code, out, _ = run(capsys, "dump")
+    assert code == 0
+    assert json.loads(out) == {
+        "format": "decision-journal-dump",
+        "schema_version": db.SCHEMA_VERSION,
+        "decisions": [],
+    }
+
+
+def test_dump_to_a_file_refuses_to_overwrite_without_force(capsys, conn, tmp_path):
+    run(capsys, "add", "Hire Sam", "--expect", "offer accepted", "--confidence", "70")
+    target = tmp_path / "journal-dump.json"
+    code, out, _ = run(capsys, "dump", "--out", str(target))
+    assert code == 0
+    assert "Dumped 1 decision to" in out
+    assert json.loads(target.read_text(encoding="utf-8"))["decisions"][0]["title"] == "Hire Sam"
+
+    code, _, err = run(capsys, "dump", "--out", str(target))
+    assert code == 1
+    assert "already exists; use --force" in err
+
+    code, out, _ = run(capsys, "dump", "--out", str(target), "--force")
+    assert code == 0
+    assert "Dumped 1 decision to" in out
+
+
 def test_show_json_unknown_id_is_refused(capsys):
     code, out, err = run(capsys, "show", "5", "--json")
     assert code == 1
