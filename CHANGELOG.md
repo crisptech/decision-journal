@@ -1,5 +1,7 @@
 ## Unreleased
 
+## 0.12.0 (2026-12-31)
+
 - `journal dump [--out FILE] [--force]` writes every decision as JSON, deleted ones included, with its grades, tags and their history. Unlike `export`, nothing is left out. It is a readable copy and does not import anything.
 
 ## 0.11.0 (2026-12-31)
