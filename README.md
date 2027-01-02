@@ -198,6 +198,22 @@ Prints the calibration report. See [How calibration is scored](#how-calibration-
 
 `--by-tag` prints one row per tag among the graded decisions: the tag, how many graded decisions carry it, the average stated confidence and the hit rate. Rows are sorted by how many decisions they count, then by tag name. A decision with two tags counts under both. Graded decisions with no tag are left out of the table, and a line below it says how many there are. A verdict appears only once a tag has 10 graded decisions; before that its row says `too few to judge`. `--by-tag` works with `--since`, but it cannot be combined with `--tag`. `--json` prints the rows as a `by_tag` array, with an `untagged` count for the graded decisions left out. `--by-tag` also prints the deleted line, counted across all tags, and its JSON has a `deleted_graded` field.
 
+`--by-month` prints one row per calendar month in which the graded decisions were recorded, oldest first: the month, how many graded decisions it holds, the average stated confidence, the hit rate and the Brier score. A decision counts in the month it was recorded, so a regrade never moves it to another month. `--tag` and `--since` work with it, and the deleted line appears under the table. A month with fewer than 10 graded decisions is marked `*`, and a line says those months are too small to read. No verdict is given per month. `--by-month` cannot be combined with `--by-tag`. `--json` prints the rows as a `by_month` array with `month`, `graded`, `avg_stated`, `hit_rate`, `brier` and `small` on each, plus the `graded`, `deleted_graded`, `since`, `tag` and `min_graded` fields.
+
+Sample output from a scratch journal with 16 graded decisions in three months:
+
+```text
+Graded decisions: 16
+
+MONTH      GRADED  AVG STATED  HIT RATE  BRIER
+2026-10 *  3       70.0%       50.0%     0.247
+2026-11 *  3       76.7%       66.7%     0.090
+2026-12    10      80.0%       100.0%    0.040
+
+Months marked * have fewer than 10 graded decisions: too small to read.
+Hit rate counts right as 1, partly as 0.5 and wrong as 0.
+```
+
 Example, from a scratch journal with ten graded decisions:
 
 ```text
@@ -281,7 +297,7 @@ Worked example. Five decisions fall in the 70-79 band with stated confidences 70
 
 ## What the numbers do not prove
 
-- **Small samples.** Ten decisions spread over five bands leave most bands with one or two entries. Even a band with five entries can swing a long way by chance. A band that reads `overconfident` can be bad luck, so one band is not proof that you are overconfident everywhere.
+- **Small samples.** Ten decisions spread over five bands leave most bands with one or two entries. `stats --by-month` has the same limit for each month. Even a band with five entries can swing a long way by chance. A band that reads `overconfident` can be bad luck, so one band is not proof that you are overconfident everywhere.
 - **Calibration is not skill.** Saying 60 percent on coin flips is well calibrated and still useless. The report checks whether your numbers match outcomes. It does not check whether you chose well, or whether you chose things worth deciding.
 - **Your own grading.** You decide whether an outcome was right, partly or wrong, often with the result already known. Grades can drift toward what you hoped for.
 - **Regrading.** A changed grade changes the numbers. A regrade that makes a bad result look better moves the calibration too. `show` keeps every grade, so the change is visible.

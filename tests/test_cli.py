@@ -1275,6 +1275,124 @@ def test_stats_by_tag_respects_the_window(capsys, conn):
     assert "ops" in out
 
 
+def _seed_by_month(conn):
+    """October: 70 right, 80 wrong, 60 partly. Average 70.0, hit rate 50.0, Brier 0.247.
+    November: 90 right, 90 right, 50 wrong. Average 76.7, hit rate 66.7, Brier 0.090.
+    December: ten at 80, all right. Average 80.0, hit rate 100.0, Brier 0.040. Ten is the gate, so no star."""
+    october = datetime(2026, 10, 5, 9, 30, tzinfo=timezone.utc)
+    november = datetime(2026, 11, 10, 9, 30, tzinfo=timezone.utc)
+    december = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
+    _graded_with_tags(conn, "oct right", 70, "right", [], when=october)
+    _graded_with_tags(conn, "oct wrong", 80, "wrong", [], when=october)
+    _graded_with_tags(conn, "oct partly", 60, "partly", [], when=october)
+    _graded_with_tags(conn, "nov right", 90, "right", [], when=november)
+    _graded_with_tags(conn, "nov right again", 90, "right", [], when=november)
+    _graded_with_tags(conn, "nov wrong", 50, "wrong", [], when=november)
+    for index in range(10):
+        _graded_with_tags(conn, f"dec {index}", 80, "right", [], when=december)
+
+
+def test_stats_by_month_has_one_row_per_month_oldest_first(capsys, conn):
+    _seed_by_month(conn)
+    code, out, err = run(capsys, "stats", "--by-month")
+    assert code == 0 and err == ""
+    assert "Graded decisions: 16" in out
+    assert "Deleted and graded" not in out
+    lines = out.splitlines()
+    october = next(line for line in lines if line.startswith("2026-10"))
+    november = next(line for line in lines if line.startswith("2026-11"))
+    december = next(line for line in lines if line.startswith("2026-12"))
+    assert lines.index(october) < lines.index(november) < lines.index(december)
+    assert october.split() == ["2026-10", "*", "3", "70.0%", "50.0%", "0.247"]
+    assert november.split() == ["2026-11", "*", "3", "76.7%", "66.7%", "0.090"]
+    assert december.split() == ["2026-12", "10", "80.0%", "100.0%", "0.040"]
+    assert "too small to read" in out
+
+
+def test_stats_by_month_keeps_a_decision_in_its_creation_month_after_a_regrade(capsys, conn):
+    decision_id = db.add_decision(
+        conn, title="regraded", prediction="x", confidence=70, review_on=TODAY,
+        now=datetime(2026, 10, 5, 9, 30, tzinfo=timezone.utc),
+    )
+    db.grade_decision(conn, decision_id, "right", now=datetime(2026, 10, 20, 9, 30, tzinfo=timezone.utc))
+    db.grade_decision(conn, decision_id, "wrong", now=datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc))
+    code, out, _ = run(capsys, "stats", "--by-month")
+    assert code == 0
+    assert "2026-12" not in out
+    october = next(line for line in out.splitlines() if line.startswith("2026-10"))
+    assert october.split() == ["2026-10", "*", "1", "70.0%", "0.0%", "0.490"]
+
+
+def test_stats_by_month_filters_by_tag(capsys, conn):
+    october = datetime(2026, 10, 5, 9, 30, tzinfo=timezone.utc)
+    _graded_with_tags(conn, "client right", 70, "right", ["client"], when=october)
+    _graded_with_tags(conn, "untagged wrong", 60, "wrong", [], when=october)
+    _graded_with_tags(conn, "client later", 80, "right", ["client"], when=datetime(2026, 11, 2, 9, 30, tzinfo=timezone.utc))
+    code, out, _ = run(capsys, "stats", "--by-month", "--tag", "client")
+    assert code == 0
+    assert "Tag: client" in out
+    assert "Graded decisions: 2" in out
+    october_row = next(line for line in out.splitlines() if line.startswith("2026-10"))
+    november_row = next(line for line in out.splitlines() if line.startswith("2026-11"))
+    assert october_row.split() == ["2026-10", "*", "1", "70.0%", "100.0%", "0.090"]
+    assert november_row.split() == ["2026-11", "*", "1", "80.0%", "100.0%", "0.040"]
+
+
+def test_stats_by_month_respects_the_since_window(capsys, conn):
+    _seed_by_month(conn)
+    code, out, _ = run(capsys, "stats", "--by-month", "--since", "2026-11-01")
+    assert code == 0
+    assert "Window: graded since 2026-11-01" in out
+    assert "Graded decisions: 13" in out
+    assert "2026-10" not in out
+    assert "2026-11" in out and "2026-12" in out
+
+
+def test_stats_by_month_says_how_many_deleted_graded_decisions_it_left_out(capsys, conn):
+    october = datetime(2026, 10, 5, 9, 30, tzinfo=timezone.utc)
+    _graded_with_tags(conn, "kept", 70, "right", [], when=october)
+    gone = _graded_with_tags(conn, "gone", 70, "right", [], when=october)
+    db.delete_decision(conn, gone, now=NOW)
+    code, out, _ = run(capsys, "stats", "--by-month")
+    assert code == 0
+    assert "Graded decisions: 1" in out
+    assert "Deleted and graded, so left out: 1 (journal list --deleted shows them)" in out
+
+
+def test_stats_by_month_refuses_to_combine_with_by_tag(capsys, conn):
+    code, out, err = run(capsys, "stats", "--by-month", "--by-tag")
+    assert code == 2 and out == ""
+    assert "not allowed with" in err
+
+
+def test_stats_by_month_with_nothing_graded_says_so(capsys, conn):
+    code, out, err = run(capsys, "stats", "--by-month")
+    assert code == 0 and err == ""
+    assert out.strip() == "No graded decisions in this window."
+
+
+def test_stats_by_month_json_has_a_row_per_month(capsys, conn):
+    _seed_by_month(conn)
+    code, out, _ = run(capsys, "stats", "--by-month", "--json")
+    assert code == 0
+    body = json.loads(out)
+    assert body["graded"] == 16
+    assert body["deleted_graded"] == 0
+    assert body["min_graded"] == 10
+    rows = body["by_month"]
+    assert [row["month"] for row in rows] == ["2026-10", "2026-11", "2026-12"]
+    assert rows[0] == {
+        "month": "2026-10",
+        "graded": 3,
+        "avg_stated": pytest.approx(70.0),
+        "hit_rate": pytest.approx(50.0),
+        "brier": pytest.approx(0.74 / 3),
+        "small": True,
+    }
+    assert rows[2]["small"] is False
+    assert rows[2]["hit_rate"] == pytest.approx(100.0)
+
+
 def test_tags_lists_each_tag_with_its_counts(capsys, conn):
     _seed_by_tag(conn)
     code, out, err = run(capsys, "tags")

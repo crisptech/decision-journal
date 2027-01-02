@@ -1,5 +1,9 @@
 ## Unreleased
 
+## 0.15.0 (2027-01-01)
+
+- `journal stats --by-month` prints one row per month the graded decisions were recorded in: how many there are, the average stated confidence, the hit rate and the Brier score. A decision counts in the month it was recorded, so a regrade never moves it. A month with fewer than 10 graded decisions is marked `*`. `--tag` and `--since` work with it, and `--json` prints the rows as `by_month`. It cannot be combined with `--by-tag`.
+
 ## 0.14.0 (2027-01-01)
 
 - `journal rename-tag OLD NEW` renames a tag on every decision that carries it, deleted ones included. A decision that already has NEW keeps one copy. Each change is recorded in the tag history, and the command says how many decisions it changed.

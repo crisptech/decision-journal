@@ -212,6 +212,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="one row per tag: graded count, average stated confidence and hit rate",
     )
+    stat.add_argument(
+        "--by-month",
+        action="store_true",
+        help="one row per month the decision was recorded: graded count, average stated, hit rate and Brier score",
+    )
     stat.set_defaults(handler=cmd_stats)
 
     tag_list = commands.add_parser("tags", help="list every tag in use, with how many decisions carry it")
@@ -242,6 +247,8 @@ def main(
     parser = build_parser()
     try:
         args = parser.parse_args(argv)
+        if getattr(args, "by_tag", False) and getattr(args, "by_month", False):
+            parser.error("argument --by-month: not allowed with argument --by-tag")
     except SystemExit as exit_request:
         return int(exit_request.code or 0)
     if args.command is None:
@@ -535,6 +542,8 @@ def cmd_stats(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -
     if args.by_tag:
         return _stats_by_tag(conn, args.json, since)
     tag = db.normalize_tag(args.tag) if args.tag is not None else None
+    if args.by_month:
+        return _stats_by_month(conn, args.json, tag, since)
     graded = db.list_decisions(conn, "graded", tag=tag)
     if since is not None:
         graded = [row for row in graded if _graded_on(row) >= since]
@@ -720,6 +729,110 @@ def _stats_by_tag(conn: sqlite3.Connection, as_json: bool, since: date | None) -
         print("No graded decision has a tag yet.")
     print(f"Graded without a tag: {untagged} (left out of the table)")
     return 0
+
+
+def _stats_by_month(
+    conn: sqlite3.Connection, as_json: bool, tag: str | None, since: date | None
+) -> int:
+    graded = db.list_decisions(conn, "graded", tag=tag)
+    if since is not None:
+        graded = [row for row in graded if _graded_on(row) >= since]
+    months = _month_rows(graded)
+    deleted = _deleted_graded(conn, tag, since)
+    deleted_line = f"Deleted and graded, so left out: {deleted} (journal list --deleted shows them)"
+
+    if as_json:
+        print(json.dumps(_by_month_json(months, since, tag, len(graded), deleted), indent=2))
+        return 0
+
+    if since is not None:
+        print(f"Window: graded since {since.isoformat()}")
+    if tag is not None:
+        print(f"Tag: {tag}")
+    if not graded:
+        print("No graded decisions in this window.")
+        if deleted:
+            print(deleted_line)
+        return 0
+    print(f"Graded decisions: {len(graded)}")
+    if deleted:
+        print(deleted_line)
+    rows = [
+        [
+            row.month + (" *" if row.small else ""),
+            str(row.graded),
+            _pct_or_dash(row.avg_confidence),
+            _pct_or_dash(row.hit_rate),
+            f"{row.brier:.3f}",
+        ]
+        for row in months
+    ]
+    print()
+    print(_format_table(["MONTH", "GRADED", "AVG STATED", "HIT RATE", "BRIER"], rows))
+    print()
+    if any(row.small for row in months):
+        print(f"Months marked * have fewer than {stats.MIN_GRADED} graded decisions: too small to read.")
+    print("Hit rate counts right as 1, partly as 0.5 and wrong as 0.")
+    return 0
+
+
+@dataclasses.dataclass(frozen=True)
+class _MonthRow:
+    month: str  # YYYY-MM, the month the decisions were recorded in
+    graded: int
+    avg_confidence: float  # percent
+    hit_rate: float  # percent
+    brier: float | None
+    small: bool  # fewer than stats.MIN_GRADED graded decisions
+
+
+def _month_rows(graded: list[db.Decision]) -> list[_MonthRow]:
+    """One row per month the graded decisions were recorded in, oldest first.
+
+    A decision counts in the month it was recorded, so a regrade never moves it. ``stats.tag_summary``
+    summarizes any group of decisions; its name is historical.
+    """
+    groups: dict[str, list[db.Decision]] = {}
+    for row in graded:
+        groups.setdefault(_created_on(row).strftime("%Y-%m"), []).append(row)
+    rows = []
+    for month in sorted(groups):
+        pairs = [(row.confidence, row.outcome) for row in groups[month]]
+        summary = stats.tag_summary(month, pairs)
+        rows.append(
+            _MonthRow(
+                month=month,
+                graded=summary.graded,
+                avg_confidence=summary.avg_confidence,
+                hit_rate=summary.hit_rate,
+                brier=stats.brier_score(pairs),
+                small=summary.graded < stats.MIN_GRADED,
+            )
+        )
+    return rows
+
+
+def _by_month_json(
+    rows: list[_MonthRow], since: date | None, tag: str | None, graded: int, deleted_graded: int
+) -> dict[str, Any]:
+    return {
+        "graded": graded,
+        "deleted_graded": deleted_graded,
+        "since": since.isoformat() if since else None,
+        "tag": tag,
+        "min_graded": stats.MIN_GRADED,
+        "by_month": [
+            {
+                "month": row.month,
+                "graded": row.graded,
+                "avg_stated": row.avg_confidence,
+                "hit_rate": row.hit_rate,
+                "brier": row.brier,
+                "small": row.small,
+            }
+            for row in rows
+        ],
+    }
 
 
 def _tag_summaries(
