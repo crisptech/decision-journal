@@ -31,6 +31,8 @@ python -m pip install .
 journal --help
 ```
 
+`journal --version` prints the version you are running, such as `journal 0.16.0`. Include it when you report a problem.
+
 To run the tests:
 
 ```powershell

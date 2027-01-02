@@ -17,7 +17,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, NoReturn, TextIO
 
-from . import db, stats
+from . import __version__, db, stats
 from .dates import DEFAULT_REVIEW_IN, parse_since, parse_within, resolve_review_date
 from .errors import JournalError
 
@@ -68,6 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         epilog="Run journal COMMAND --help for one command's options.",
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
 
     add = commands.add_parser("add", help="record a decision")

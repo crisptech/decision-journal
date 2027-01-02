@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from journal import db
+from journal import __version__, db
 from journal.cli import main
 
 TODAY = date(2026, 12, 24)
@@ -1498,6 +1498,18 @@ def test_rename_tag_refuses_a_blank_name(capsys, conn):
 def test_rename_tag_needs_both_names(capsys, conn):
     code, _, _ = run(capsys, "rename-tag", "client")
     assert code == 2
+
+
+def test_version_prints_the_package_version_and_exits_0(capsys):
+    code, out, err = run(capsys, "--version")
+    assert code == 0 and err == ""
+    assert out == f"journal {__version__}\n"
+
+
+def test_help_lists_the_version_flag(capsys):
+    code, out, _ = run(capsys, "--help")
+    assert code == 0
+    assert "--version" in out
 
 
 def test_no_command_is_a_usage_error(capsys):

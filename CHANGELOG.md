@@ -1,5 +1,9 @@
 ## Unreleased
 
+## 0.16.0 (2027-01-01)
+
+- `journal --version` prints the version you are running, such as `journal 0.16.0`, and exits. It is listed in `journal --help`.
+
 ## 0.15.0 (2027-01-01)
 
 - `journal stats --by-month` prints one row per month the graded decisions were recorded in: how many there are, the average stated confidence, the hit rate and the Brier score. A decision counts in the month it was recorded, so a regrade never moves it. A month with fewer than 10 graded decisions is marked `*`. `--tag` and `--since` work with it, and `--json` prints the rows as `by_month`. It cannot be combined with `--by-tag`.
