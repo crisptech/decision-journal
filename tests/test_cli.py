@@ -1322,6 +1322,66 @@ def test_tags_says_when_no_decision_has_a_tag(capsys, conn):
     assert json.loads(out) == []
 
 
+def test_rename_tag_says_how_many_decisions_it_changed(capsys, conn):
+    run(capsys, "add", "Hire Sam", "--expect", "offer accepted", "--confidence", "70", "--tag", "clinet")
+    run(capsys, "add", "Hire Pat", "--expect", "offer accepted", "--confidence", "70", "--tag", "Clinet")
+    run(capsys, "add", "Hire Lee", "--expect", "offer accepted", "--confidence", "70", "--tag", "clinet")
+    run(capsys, "delete", "3")
+    code, out, err = run(capsys, "rename-tag", "clinet", "client")
+    assert code == 0 and err == ""
+    assert out == 'Renamed tag "clinet" to "client" on 3 decisions (1 deleted).\n'
+
+
+def test_rename_tag_uses_the_singular_for_one_decision(capsys, conn):
+    run(capsys, "add", "Hire Sam", "--expect", "offer accepted", "--confidence", "70", "--tag", "clinet")
+    code, out, _ = run(capsys, "rename-tag", "clinet", "client")
+    assert code == 0
+    assert out == 'Renamed tag "clinet" to "client" on 1 decision.\n'
+
+
+def test_rename_tag_shows_in_tags_and_in_show_json_history(capsys, conn):
+    run(capsys, "add", "Hire Sam", "--expect", "offer accepted", "--confidence", "70", "--tag", "clinet")
+    run(capsys, "rename-tag", "clinet", "client")
+    code, out, _ = run(capsys, "tags", "--json")
+    assert [row["tag"] for row in json.loads(out)] == ["client"]
+    code, out, _ = run(capsys, "show", "1", "--json")
+    assert code == 0
+    assert [(row["tag"], row["action"]) for row in json.loads(out)["tag_history"]] == [
+        ("clinet", "added"),
+        ("clinet", "removed"),
+        ("client", "added"),
+    ]
+
+
+def test_rename_tag_refuses_an_unknown_tag_and_changes_nothing(capsys, conn):
+    _seed_by_tag(conn)
+    code, out, err = run(capsys, "rename-tag", "ghost", "client")
+    assert code == 1 and out == ""
+    assert "no decision has the tag" in err
+    code, out, _ = run(capsys, "tags", "--json")
+    rows = {row["tag"]: row["decisions"] for row in json.loads(out)}
+    assert rows["client"] == 10
+
+
+def test_rename_tag_refuses_the_same_name(capsys, conn):
+    _seed_by_tag(conn)
+    code, out, err = run(capsys, "rename-tag", "Client", "client")
+    assert code == 1 and out == ""
+    assert "same" in err
+
+
+def test_rename_tag_refuses_a_blank_name(capsys, conn):
+    _seed_by_tag(conn)
+    code, out, err = run(capsys, "rename-tag", "client", "  ")
+    assert code == 1 and out == ""
+    assert "tag cannot be empty" in err
+
+
+def test_rename_tag_needs_both_names(capsys, conn):
+    code, _, _ = run(capsys, "rename-tag", "client")
+    assert code == 2
+
+
 def test_no_command_is_a_usage_error(capsys):
     code, _, err = run(capsys)
     assert code == 2

@@ -218,6 +218,13 @@ def build_parser() -> argparse.ArgumentParser:
     tag_list.add_argument("--json", action="store_true", help="print JSON instead of a table")
     tag_list.set_defaults(handler=cmd_tags)
 
+    rename = commands.add_parser(
+        "rename-tag", help="rename a tag on every decision that has it, deleted ones included"
+    )
+    rename.add_argument("old", help="tag to rename")
+    rename.add_argument("new", help="name to give it; a decision that already has it keeps one copy")
+    rename.set_defaults(handler=cmd_rename_tag)
+
     return parser
 
 
@@ -590,6 +597,14 @@ def cmd_tags(conn: sqlite3.Connection, args: argparse.Namespace, today: date) ->
         return 0
     rows = [[count.tag, str(count.decisions), str(count.graded), str(count.open)] for count in counts]
     print(_format_table(["TAG", "DECISIONS", "GRADED", "OPEN"], rows))
+    return 0
+
+
+def cmd_rename_tag(conn: sqlite3.Connection, args: argparse.Namespace, today: date) -> int:
+    result = db.rename_tag(conn, args.old, args.new)
+    noun = "decision" if result.decisions == 1 else "decisions"
+    deleted = f" ({result.deleted} deleted)" if result.deleted else ""
+    print(f'Renamed tag "{result.old}" to "{result.new}" on {result.decisions} {noun}{deleted}.')
     return 0
 
 

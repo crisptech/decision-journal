@@ -115,6 +115,14 @@ class TagCount:
         return self.decisions - self.graded
 
 
+@dataclass(frozen=True)
+class TagRename:
+    old: str
+    new: str
+    decisions: int  # every decision that carried the old tag, deleted ones included
+    deleted: int  # of those, how many are deleted
+
+
 def default_journal_dir() -> Path:
     """The folder used when DECISION_JOURNAL_DIR is not set."""
     return _data_root() / "DecisionJournal"
@@ -320,6 +328,46 @@ def set_tags(
         conn.execute("DELETE FROM decision_tags WHERE decision_id = ?", (decision_id,))
         _write_tags(conn, decision_id, tag_list)
         _record_tag_changes(conn, decision_id, before, tag_list, changed_at)
+
+
+def rename_tag(
+    conn: sqlite3.Connection, old: str, new: str, now: datetime | None = None
+) -> TagRename:
+    """Rename a tag on every decision that carries it, deleted ones included.
+
+    A decision that already has ``new`` keeps one copy of it. Each change goes to ``tag_history``.
+    Every decision changes together, or none does.
+    """
+    old_tag, new_tag = normalize_tag(old), normalize_tag(new)
+    if old_tag == new_tag:
+        raise JournalError(f'the old and new tag are the same: "{old_tag}"')
+    changed_at = _utc_iso(now)
+    with conn:
+        found = conn.execute(
+            "SELECT t.decision_id, d.deleted_at IS NOT NULL "
+            "FROM decision_tags AS t JOIN decisions AS d ON d.id = t.decision_id "
+            "WHERE t.tag = ? ORDER BY t.decision_id",
+            (old_tag,),
+        ).fetchall()
+        if not found:
+            raise JournalError(f'no decision has the tag "{old_tag}"')
+        for decision_id, _ in found:
+            before = tags_of(conn, decision_id)
+            after = {tag for tag in before if tag != old_tag} | {new_tag}
+            conn.execute(
+                "DELETE FROM decision_tags WHERE decision_id = ? AND tag = ?", (decision_id, old_tag)
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO decision_tags (decision_id, tag) VALUES (?, ?)",
+                (decision_id, new_tag),
+            )
+            _record_tag_changes(conn, decision_id, before, after, changed_at)
+    return TagRename(
+        old=old_tag,
+        new=new_tag,
+        decisions=len(found),
+        deleted=sum(1 for _, is_deleted in found if is_deleted),
+    )
 
 
 def tags_of(conn: sqlite3.Connection, decision_id: int) -> tuple[str, ...]:

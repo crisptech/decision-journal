@@ -174,6 +174,20 @@ ops     1          0       1
 
 `--json` prints the same counts as an array of objects with `tag`, `decisions`, `graded` and `open`. With no tags it prints `[]`, and the table form says `No decision has a tag yet.`
 
+### `rename-tag OLD NEW`
+
+Renames a tag on every decision that carries it, in one step. Deleted decisions are included, so restoring one later brings back the new name, not the old one. A decision that already has NEW keeps one copy of it. Each change is recorded in the decision's tag history, so `show` still lists the old name.
+
+```powershell
+journal rename-tag clinet client
+```
+
+```text
+Renamed tag "clinet" to "client" on 3 decisions (1 deleted).
+```
+
+The deleted count appears only when it is above 0. The command refuses and changes nothing when no decision has OLD, when OLD and NEW are the same once case and spacing are ignored, or when either name is blank or longer than 40 characters.
+
 ### `stats [--since WINDOW] [--tag TEXT | --by-tag] [--json]`
 
 Prints the calibration report. See [How calibration is scored](#how-calibration-is-scored). `--json` prints the same numbers as JSON. Average confidence and hit rate are in percent (74.0 means 74 percent). Deleted decisions are left out. When some of the left-out decisions were graded, `stats` says how many in a line under `Graded decisions`: `Deleted and graded, so left out: K (journal list --deleted shows them)`. That line appears only when K is above 0. `--json` adds a `deleted_graded` field, which is 0 when none were deleted.

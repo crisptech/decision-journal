@@ -615,6 +615,64 @@ def test_list_by_tag_ignores_case_and_leaves_out_deleted(conn):
     assert [d.title for d in db.list_decisions(conn, "all", tag="ops")] == ["Move office"]
 
 
+def test_rename_tag_moves_the_tag_on_live_and_deleted_decisions(conn):
+    live = _add(conn, title="Hire Sam", tags=["clinet"])
+    gone = _add(conn, title="Hire Pat", tags=["clinet"])
+    db.delete_decision(conn, gone, now=NOW)
+    renamed = db.rename_tag(conn, "clinet", "client", now=NOW + timedelta(hours=1))
+    assert (renamed.decisions, renamed.deleted) == (2, 1)
+    assert db.tags_by_id(conn)[live] == ("client",)
+    assert db.tags_by_id(conn)[gone] == ("client",)
+
+
+def test_rename_tag_records_the_removal_and_the_addition_in_history(conn):
+    decision_id = _add(conn, tags=["clinet"])
+    db.rename_tag(conn, "clinet", "client", now=NOW + timedelta(hours=1))
+    events = db.tag_history(conn, decision_id)
+    assert [(event.tag, event.action) for event in events] == [
+        ("clinet", "added"),
+        ("clinet", "removed"),
+        ("client", "added"),
+    ]
+    assert [event.changed_at for event in events[1:]] == ["2026-12-24T10:30:00+00:00"] * 2
+
+
+def test_rename_tag_onto_a_tag_the_decision_has_keeps_one_copy(conn):
+    decision_id = _add(conn, tags=["clinet", "client"])
+    assert db.rename_tag(conn, "clinet", "client", now=NOW + timedelta(hours=1)).decisions == 1
+    assert db.tags_by_id(conn)[decision_id] == ("client",)
+    history = db.tag_history(conn, decision_id)
+    assert len(history) == 3
+    assert (history[2].tag, history[2].action) == ("clinet", "removed")
+
+
+def test_rename_tag_ignores_case_and_spacing_in_both_names(conn):
+    decision_id = _add(conn, tags=["clinet"])
+    assert db.rename_tag(conn, " CLINET ", "  Client ", now=NOW + timedelta(hours=1)).decisions == 1
+    assert db.tags_by_id(conn)[decision_id] == ("client",)
+
+
+def test_rename_tag_refuses_a_tag_no_decision_carries(conn):
+    decision_id = _add(conn, tags=["ops"])
+    with pytest.raises(JournalError, match="no decision has the tag"):
+        db.rename_tag(conn, "clinet", "client", now=NOW + timedelta(hours=1))
+    assert db.tags_by_id(conn)[decision_id] == ("ops",)
+
+
+def test_rename_tag_refuses_the_same_name(conn):
+    _add(conn, tags=["client"])
+    with pytest.raises(JournalError, match="same"):
+        db.rename_tag(conn, "Client", "client", now=NOW + timedelta(hours=1))
+
+
+def test_rename_tag_refuses_a_bad_new_name_before_any_write(conn):
+    decision_id = _add(conn, tags=["ops"])
+    with pytest.raises(JournalError, match="tag"):
+        db.rename_tag(conn, "ops", "x" * 41, now=NOW + timedelta(hours=1))
+    assert db.tags_by_id(conn)[decision_id] == ("ops",)
+    assert len(db.tag_history(conn, decision_id)) == 1
+
+
 def test_failed_upgrade_leaves_the_file_at_version_1(tmp_path):
     path = tmp_path / "journal.db"
     _write_v1_journal(path)
